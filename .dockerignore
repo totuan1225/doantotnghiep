@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+data
+exports
+node_modules
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+frontend/dist
+*.pkg
+*.pt
+*.pth
+*.jpg
+*.mp4

@@ -1,0 +1,78 @@
+# Local configuration and credentials; keep templates in source control.
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.jwt_secret
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Runtime/user data, SQLite snapshots and generated match exports.
+/data/
+/exports/
+/tran_dau_mau_export.json
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.pre-auth-*
+
+# Downloaded models and inference/training outputs.
+weights/
+*.pt
+*.pth
+*.onnx
+*.engine
+*_openvino_model/
+/runs/
+/backend/runs/
+
+# Videos and local debugging frames (retain application image assets).
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+/*.jpg
+/*.jpeg
+/backend/*.jpg
+/backend/*.jpeg
+
+# Dependencies, build products and tool caches.
+.venv/
+venv/
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.log
+*.tsbuildinfo
+
+# Local deployment helpers, installers and accidental shell output.
+# backend/scripts/ is application source and must remain versioned.
+/scripts/
+*.pkg
+*.msi
+*.exe
+*.dmg
+*.deb
+/cd
+/pickleball-rally-system@*
+
+# Workstation files.
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/

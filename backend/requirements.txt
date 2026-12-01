@@ -1,0 +1,23 @@
+# Install into a Python 3.12 venv (NOT 3.14 — torch/ultralytics support):
+#   py -3.12 -m venv .venv
+#   .venv\Scripts\pip install -r requirements.txt
+#
+# torch/torchvision come from the Intel XPU wheel index so inference can run
+# on the Intel Arc GPU (falls back to CPU automatically if unavailable).
+--extra-index-url https://download.pytorch.org/whl/xpu
+torch
+torchvision
+
+fastapi
+uvicorn[standard]
+PyJWT>=2.9,<3
+pwdlib[argon2,bcrypt]>=0.2,<1
+python-multipart
+python-dotenv
+numpy
+opencv-python
+ultralytics          # YOLO11-pose + ByteTrack (weights auto-download)
+lapx                 # assignment solver used by the tracker
+anthropic            # discrepancy-analysis / legacy Claude provider
+openai>=1.50.0       # OpenAI-compatible Chat Completions (/v1/chat/completions)
+pyflakes             # undefined-name check, run by scripts/deploy.sh before every deploy

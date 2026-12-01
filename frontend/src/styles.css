@@ -1,0 +1,188 @@
+:root {
+  color-scheme: dark;
+  --bg: #101418;
+  --panel: #1a2027;
+  --panel2: #232b34;
+  --border: #33404d;
+  --text: #e8edf2;
+  --muted: #93a4b5;
+  --accent: #4cc38a;
+  --accent2: #58a6ff;
+  --warn: #e5a53a;
+  --danger: #e5534b;
+  --player1-color: #58a6ff;
+  --player2-color: #e8871e;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, "Segoe UI", sans-serif;
+}
+#root { max-width: 1400px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+h2 { font-size: 15px; margin: 16px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+button {
+  background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 13px;
+}
+button:hover:not(:disabled) { border-color: var(--accent2); }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary { background: #1f6f4a; border-color: #2c9e69; }
+button.blue { background: #1b4b7c; border-color: #2f6fae; }
+button.danger { background: #6e2a26; border-color: #a43e38; }
+input, select, textarea {
+  background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; font-size: 13px;
+}
+textarea { width: 100%; min-height: 60px; resize: vertical; }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.spread { justify-content: space-between; }
+.muted { color: var(--muted); font-size: 12px; }
+.tabs { display: flex; gap: 4px; margin: 12px 0 0; }
+.tabs button { border-radius: 8px 8px 0 0; border-bottom: none; padding: 8px 18px; }
+.tabs button.active { background: var(--panel); border-color: var(--border); color: var(--accent); font-weight: 600; }
+.tabbody { border: 1px solid var(--border); border-radius: 0 10px 10px 10px; background: var(--panel); padding: 14px; }
+.videowrap { position: relative; background: #000; border-radius: 8px; overflow: hidden; width: fit-content; max-width: 100%; margin: 0 auto; }
+.videowrap video { display: block; max-height: 46vh; width: auto; max-width: 100%; }
+/* left/top (not inset:0) so the JS layoutCanvas width/height/left/top wins
+   cleanly instead of being over-constrained by right/bottom. */
+.videowrap canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+.videowrap.novideo video { visibility: hidden; }   /* overlay-on-black toggle */
+/* In black mode the native <video> controls are hidden with the video, so the
+   overlay canvas becomes clickable to toggle play/pause (see VideoPlayer). */
+.videowrap.novideo canvas { pointer-events: auto; cursor: pointer; }
+/* clickMode (ball / calibration picking) must win the cursor when both apply. */
+.videowrap.clickable canvas { pointer-events: auto; cursor: crosshair; }
+.videowrap .vpbtns { position: absolute; top: 8px; right: 8px; z-index: 3; display: flex; gap: 6px; }
+.videowrap .fsbtn { width: 32px; height: 32px; padding: 0; display: flex; align-items: center;
+  justify-content: center; border-radius: 6px; background: rgba(0,0,0,0.55); color: #fff;
+  border: 1px solid rgba(255,255,255,0.25); font-size: 15px; line-height: 1; cursor: pointer; }
+.videowrap .fsbtn:hover { background: rgba(0,0,0,0.85); }
+/* Fullscreen: fill the screen on black. The video is object-fit:contain and the
+   overlay canvas is positioned in JS (layoutCanvas) to match the video's
+   letterboxed content box exactly, so court lines + players stay aligned. */
+.videowrap:fullscreen { position: fixed; inset: 0; margin: 0; width: 100vw; height: 100vh;
+  border-radius: 0; background: #000; }
+.videowrap:fullscreen video { width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; }
+.videowrap:fullscreen::backdrop { background: #000; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; }
+th { background: var(--panel2); color: var(--muted); }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); }
+.pill.human { color: #4cc38a; border-color: #2c9e69; }
+.pill.pass1 { color: #e5a53a; border-color: #b07f2a; }
+.pill.pass2 { color: #58a6ff; border-color: #2f6fae; }
+.pill.drift { color: var(--warn); }
+.pill.missed, .pill.extra { color: var(--danger); }
+.mdreport { background: var(--panel2); border-radius: 8px; padding: 12px; white-space: pre-wrap; font-size: 13px; max-height: 480px; overflow: auto; }
+.timeline { user-select: none; }
+.error { color: var(--danger); font-size: 13px; }
+progress { width: 200px; }
+kbd { background: var(--panel2); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font-size: 11px; }
+.loadingbar { position: relative; height: 8px; border-radius: 999px; background: var(--panel2); overflow: hidden; flex: 1; min-width: 220px; }
+.loadingbar::after {
+  content: ''; position: absolute; top: 0; bottom: 0; width: 35%;
+  border-radius: 999px; background: linear-gradient(90deg, transparent, var(--accent2), transparent);
+  animation: slide 1.3s ease-in-out infinite;
+}
+@keyframes slide { from { left: -35%; } to { left: 100%; } }
+
+/* Rally Analysis: pin-on-video coaching view */
+.clip-list-empty { color: var(--muted); font-size: 12px; }
+.stale-report-banner {
+  display: flex; align-items: center; gap: 8px;
+  background: rgba(229, 165, 58, 0.12); border: 1px solid var(--warn);
+  color: var(--warn); border-radius: 8px; padding: 8px 12px;
+  font-size: 13px; margin-bottom: 10px;
+}
+
+.rally-video { margin-top: 4px; }
+.rally-video video { display: block; width: 100%; max-height: 46vh; background: #000; border-radius: 8px; }
+.pin-track {
+  position: relative; margin-top: 8px; background: var(--panel2);
+  border: 1px solid var(--border); border-radius: 4px; cursor: pointer;
+  transition: height 0.15s ease;
+}
+/* Coaching-moment block: spans the shot's swing-analysis time range,
+   colored by player (inline style), with a tone-distinguishing border —
+   solid for praise, dashed for improve. min-width keeps very short spans
+   clickable; opacity < 1 keeps overlapping blocks visible. top/height are
+   set inline per-block (RallyAnalysisPanel.jsx's assignLanes) so blocks
+   that would touch/overlap in time stack into rows instead of drawing on
+   top of each other. */
+.pin {
+  position: absolute; min-width: 4px;
+  border-radius: 3px; padding: 0; cursor: pointer; opacity: 0.75;
+}
+.pin.tip-improve { border: 2px dashed var(--panel); }
+.pin.tip-praise { border: 2px solid var(--panel); }
+.pin.pin-active { opacity: 1; box-shadow: 0 0 0 2px #fff; z-index: 1; }
+
+.theme-cards { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; }
+.theme-card { padding: 8px 12px; background: var(--panel2); border-radius: 6px; border-left: 3px solid var(--border); }
+.theme-card-player { font-size: 12px; color: var(--muted); font-weight: 600; }
+.theme-card-text { font-size: 13px; line-height: 1.4; margin: 4px 0 0; }
+
+.tip-panel { margin-top: 10px; padding: 10px; background: var(--panel2); border-radius: 6px; border-left: 3px solid var(--border); }
+.tip-panel.tip-improve { border-left-color: var(--warn); }
+.tip-panel.tip-praise { border-left-color: var(--accent); }
+.tip-panel-player { font-size: 12px; color: var(--muted); font-weight: 600; }
+.tip-feedback { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.tip-feedback-label { font-size: 11px; color: var(--muted); }
+.tip-feedback-btn { padding: 2px 8px; font-size: 13px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; opacity: 0.6; }
+.tip-feedback-btn:hover { opacity: 1; }
+.tip-feedback-btn.active { opacity: 1; border-color: var(--accent); }
+.tip-card-badge { font-size: 11px; text-transform: capitalize; color: var(--muted); }
+.tip-card-text { font-size: 13px; line-height: 1.4; margin: 6px 0 0; }
+
+.shot-heatmap { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.shot-heatmap svg { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; }
+.shot-heatmap-legend { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+.shot-heatmap-legend .row { gap: 6px; }
+
+/* Decision breakdown: coaching.debug_timeline diagnostic view */
+.metrics-timeline-chart { display: block; background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 4px; }
+.metrics-legend-item { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.metrics-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
+.metrics-selected-detail { margin-top: 10px; padding: 10px; background: var(--panel2); border-radius: 6px; border-left: 3px solid var(--border); font-size: 13px; }
+.metrics-mini-grid { display: flex; flex-wrap: wrap; gap: 14px; }
+.metrics-mini-chart { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+
+.general-breakdown { display: flex; flex-direction: column; gap: 16px; }
+.general-breakdown-player { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; }
+.general-breakdown-row { display: grid; grid-template-columns: 140px 1fr 150px; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
+.general-breakdown-label { text-transform: capitalize; }
+.general-breakdown-track { position: relative; height: 10px; border-radius: 4px; background: var(--panel); }
+.general-breakdown-band { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: rgba(63, 185, 80, 0.18); }
+.general-breakdown-marker {
+  position: absolute; top: -3px; width: 4px; height: 16px; border-radius: 2px;
+  transform: translateX(-2px); box-shadow: 0 0 0 1px var(--panel2);
+}
+.general-breakdown-count { text-align: right; white-space: nowrap; }
+.shot-heatmap-swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.shot-heatmap-serve-swatch {
+  width: 10px; height: 10px; border-radius: 50%; display: inline-block;
+  border: 2px solid var(--muted); background: transparent;
+}
+.shot-heatmap-toggle { margin-left: auto; }
+
+.rally-stats-table th {
+  text-transform: uppercase; font-size: 10px; font-weight: 500; letter-spacing: 0.05em;
+  color: var(--muted); background: transparent; border: none; border-bottom: 1px solid var(--border);
+}
+.rally-stats-table td { text-align: center; }
+.rally-stats-table td:first-child { text-align: left; }
+.rally-stats-empty { color: var(--muted); opacity: 0.5; }
+
+.rally-stats-summary { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+.rally-stats-summary-row { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+
+.rally-stats-raw { margin-top: 10px; }
+.rally-stats-raw > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.rally-stats-raw[open] > summary { margin-bottom: 8px; }
+.rally-stats-block { margin-top: 10px; }
+.rally-stats-block-title { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+.sparkline { background: var(--panel2); border: 1px solid var(--border); border-radius: 4px; margin-top: 4px; display: block; }
