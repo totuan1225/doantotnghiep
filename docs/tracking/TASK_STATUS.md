@@ -39,4 +39,4 @@
 | 0.3 | Đăng ký, đăng nhập và phân quyền người dùng | `IN_PROGRESS` | 2026-11-30 | [Hồ sơ 0.3](../tasks/0.3.md) · API đã kiểm tra; khôi phục 12 video từ owner legacy và cập nhật topbar; còn xác nhận stream trình duyệt/S3 |
 | X.29 | Trang quản trị PickleIQ · Mốc A | `DONE` | 2026-11-30 | [Hồ sơ X.29](../tasks/X.29.md) · [Changelog](CHANGELOG.md#x29) · Đã sửa BUG-0023, build/Chrome xác nhận admin tự vào /admin sau login/khôi phục phiên |
 | X.30 | Rà soát hiện trạng và lập lại kế hoạch tích hợp đầy đủ 5 repo | `PLAN_READY` | 2026-11-30 | [Hồ sơ X.30](../tasks/X.30.md) · [Kế hoạch chi tiết](../KE_HOACH_TICH_HOP_DAY_DU_5_REPO.md) · Đã đối chiếu 29 task WBS, code và DB chỉ đọc; chưa triển khai module |
-| X.31 | Tạo Git history mới và đưa PickleIQ lên repo cá nhân | `IN_PROGRESS` | 2026-12-01 | [Hồ sơ X.31](../tasks/X.31.md) · Repo đích trống, đang rà ignore và chuẩn bị snapshot Git cũ |
+| X.31 | Tạo Git history mới và đưa PickleIQ lên repo cá nhân | `DONE` | 2026-12-01 | [Hồ sơ X.31](../tasks/X.31.md) · GitHub đã nhận main tại totuan1225/doantotnghiep; Git cũ backup local; dữ liệu/model/secrets được ignore; build PASS |

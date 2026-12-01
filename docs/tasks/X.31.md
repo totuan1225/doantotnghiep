@@ -35,14 +35,19 @@ Nguồn yêu cầu 2026-12-01: bỏ Git cũ, bổ sung `.gitignore` cho file kh�
 
 ## Tự review và bằng chứng
 
-- Sẽ ghi kết quả thực tế sau stage/commit/push; không coi kế hoạch là bằng chứng hoàn thành.
+- Đã chuyển Git cũ vào `data/backups/old-git-20261201-141224/` sau khi kiểm tra cả hai đường dẫn thuộc PickleIQ và `.git` là thư mục thường. HEAD cũ được ghi trong `data/backups/git-migration-2026-12-01.json`. Mã và dữ liệu local vẫn còn nguyên.
+- Git mới trên `main`, origin = `https://github.com/totuan1225/doantotnghiep.git`, giữ danh tính commit có sẵn. Repo đích được kiểm tra trống trước push.
+- Initial commit `b1cb04e1e855ed7b9a05d4b8ffaa57aa9fd5c549` có 280 file, khoảng 3,01 MiB nội dung đã normalize; GitHub đã nhận nhánh main. Không dùng force push.
+- Kiểm tra staged index không có match theo mẫu API key/token/private key; không có payload .pt/.pkg/.db/.jpg/.mp4/.pem/.key. Khóa Anthropic placeholder trong `.env.example` đã đổi thành trống.
+- Giữ đủ 12 script backend, frontend assets, mã nguồn và tài liệu. Bỏ qua secrets/runtime/video/DB/export/model/installer/cache/dependencies. Hai file frontend rỗng do output shell (`frontend/vite`, `frontend/pickleball-rally-frontend@0.1.0`) được bỏ theo dõi và ignore trong commit bàn giao; không xóa file local.
+- README có lệnh cài từ checkout mới và giữ nguồn gốc upstream. Dockerfile bỏ COPY trọng số ngoài Git; `.dockerignore` loại dữ liệu/secrets khỏi build context. Máy offline cần cấp model riêng.
+- `npm.cmd run build`: PASS, 68 modules. Không chạy lại CV/GPU hoặc Docker trong task Git vì không đổi thuật toán; build Docker chưa được xác minh.
+- Initial `git diff --cached --check` báo whitespace cũ trong một số tài liệu/mã, gồm Markdown hard-break; giữ nội dung thay vì sửa hàng loạt ngoài phạm vi. Commit bàn giao kiểm tra diff riêng.
+- Git ngoài sandbox lúc đầu báo khác chủ sở hữu do `.git` được tạo bởi tài khoản sandbox. Đã thêm safe.directory đúng một đường dẫn `D:/pick1/PickleIQ` cho tài khoản Windows; không dùng wildcard. `git status` ngoài sandbox sau cấu hình thành công.
+- Đã sửa phần nhật ký mới bị mất dấu do encoding pipe PowerShell trong lần ghi đầu; dùng bản UTF-8 đúng dấu cho commit bàn giao.
 
-- 2026-12-01: ?? chuy?n `.git` c? v?o `data/backups/old-git-20261201-141224/` sau khi ki?m tra l? th? m?c th??ng v? c? hai ???ng d?n n?m trong PickleIQ. Th?ng tin HEAD c? ???c l?u local t?i `data/backups/git-migration-2026-12-01.json`. Kh?ng x?a m? ho?c d? li?u.
-- Kh?i t?o Git m?i tr?n main, origin = repo ng??i d?ng cung c?p; gi? danh t?nh commit t? c?u h?nh Git tr??c ??. Repo ??ch tr?ng qua ls-remote, kh?ng d?ng force.
-- Ignore lo?i .env/secrets, DB, data/backups, exports/JSON tr?n, video/?nh debug, tr?ng s?, installer v? cache/dependencies. Gi? 12 file m? backend/scripts; kh?ng gi? script deploy local ? root. C?p nh?t README cho clone/install hi?n t?i v? gi? li?n k?t ngu?n g?c upstream.
-- Dockerfile b? COPY tr?ng s? kh?ng c?n trong Git; Ultralytics t?i ho?c ng??i tri?n khai c?p model ri?ng. Th?m .dockerignore ?? context kh?ng ch?a d? li?u local/secret/dependencies.
-- ?? r? 280 file ?ng vi?n, t?ng kho?ng 3,06 MiB, file l?n nh?t kho?ng 0,171 MiB; kh?ng c? .pt/.pkg/.db/.jpg/.mp4/.pem/.key trong danh s?ch. Kh?a Anthropic m?u d?ng placeholder ???c ??i th?nh gi? tr? tr?ng; kh?ng in secret khi r?. Chuy?n IN_REVIEW ?? r? staged files tr??c initial commit.
+## Kết thúc
 
-- Review staged index: 280 file, kho?ng 3,01 MiB n?i dung ?? normalize; scan m?u API key/token/private key kh?ng c? match. Kh?ng stage payload data/model/media/installer; gi? ?? 12 script backend.
-- `npm.cmd run build`: PASS (68 modules). Kh?ng ch?y l?i CV/GPU v? task ch? ??i Git/ignore/t?i li?u v? b? Docker COPY model ngo?i Git; build Docker ch?a ???c ch?y.
-- `git diff --cached --check` c?a initial snapshot b?o whitespace c? trong m?t s? t?i li?u/m? (g?m hard-break Markdown), kh?ng ph?i secret hay ch?n commit; gi? nguy?n n?i dung l?ch s?, kh?ng s?a h?ng lo?t m? ngo?i ph?m vi.
+- Ngày: 2026-12-01. Trạng thái: `DONE` sau khi initial push thành công; commit bàn giao bổ sung hồ sơ và dọn file rỗng.
+- Dữ liệu/video/tài khoản và Git backup vẫn local, không lên GitHub. Chỉ Git root PickleIQ được xuất bản.
+- [Changelog X.31](../tracking/CHANGELOG.md#x31).

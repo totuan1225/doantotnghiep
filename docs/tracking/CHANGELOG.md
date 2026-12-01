@@ -2,6 +2,15 @@
 
 Mỗi mục có ngày, ID task, thay đổi, kết quả kiểm tra và liên kết hồ sơ. Thêm mục mới nhất ở đầu. Ghi ID các bug đã sửa nếu có.
 
+## X.31 — Git history mới và repo cá nhân
+
+2026-12-01 · [Hồ sơ X.31](../tasks/X.31.md).
+
+- Tạo lịch sử mới từ working tree PickleIQ và push `main` lên `totuan1225/doantotnghiep`; không force push. Git metadata cũ được giữ local trong `data/backups/`.
+- Ignore secrets, database/video/export/ảnh debug/model/installer/dependencies/cache và output shell rỗng; giữ mã frontend/backend, tài liệu và 12 script backend. README có lệnh cài đặt và giữ nguồn gốc upstream.
+- Dockerfile không COPY trọng số ngoài Git; thêm `.dockerignore`. Staged scan không phát hiện secret theo mẫu hoặc payload local bị loại; frontend build PASS. Chưa build lại Docker/GPU trong task Git.
+- GitHub đã nhận initial commit `b1cb04e`; commit bàn giao bổ sung hồ sơ và dọn file rỗng. Dữ liệu người dùng không được đưa lên GitHub.
+
 ## X.23 — đang triển khai
 
 2026-12-01 · Xác nhận P1–P4 trước khi phân tích (tiếp tục BUG-0015).

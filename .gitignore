@@ -69,6 +69,8 @@ htmlcov/
 *.deb
 /cd
 /pickleball-rally-system@*
+/frontend/pickleball-rally-frontend@*
+/frontend/vite
 
 # Workstation files.
 .DS_Store
