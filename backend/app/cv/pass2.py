@@ -93,6 +93,9 @@ def _obs_to_player_dict(o) -> dict:
         # persistent player slot. `id` is P1/P2; `track_id` is only a local
         # continuity hint and is reset at each Pass 2 window.
         "track_id": o.track_id,
+        "detection_confidence": getattr(o,'detection_confidence',None),
+        "observation_source": getattr(o,'observation_source','full_frame'),
+        "identity_source": getattr(o,'identity_source',None),
         "num": o.number,
         "tg": getattr(o, "team_group", None),
         "box": [round(v, 1) for v in o.box],
@@ -732,7 +735,9 @@ def recompute_player_speeds(entries: list[dict], fps: float) -> None:
         previous, last_f = positions, e['f']
 
 
-def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=None) -> int:
+def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=None,
+                           recover_missing: bool = False, recovery_stats: dict | None = None,
+                           pose_cache: dict | None = None) -> int:
     """Re-run `PlayerIdentityTracker` across existing Pass 2 overlays using the
     original video frames without re-running YOLO pose or ball tracking.
     Preserves ball, world, evt, box, cxy, team, kp, kp_conf while updating
@@ -768,9 +773,22 @@ def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=No
     # require_confirmation fires inside for_video: re-identifying a clip whose
     # anchor is still pending would rebuild overlays without the anchor.
     tracker = confirmed_identity_for_video(dict(vrow)) or PlayerIdentityTracker(max_per_team=max_per_team)
+    detector = None
+    stats = recovery_stats if recovery_stats is not None else {}
+    stats.update(inference_frames=0,roi_frames=0,added_observations=0,cache_frames=0)
+    association = None
+    H = None
+    if recover_missing:
+        from ..pipeline import effective_calibration
+        from .pose_observations import ObservationAssociator, PoseDetection, crop_truncated, far_roi, placement, same_detection
+        H,_,_ = effective_calibration(video_id)
+        if H is None:
+            raise ValueError('Calibrated court required for pose recovery')
     for wi, run in enumerate(runs):
         if wi > 0:
             tracker.new_window()
+        if recover_missing:
+            association = ObservationAssociator()
         win_entries = {e["f"]: e for e in run}
         f0, f1 = run[0]["f"], run[-1]["f"]
         for f, frame in iter_frames(path, start_frame=f0, end_frame=f1 + 1):
@@ -778,6 +796,38 @@ def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=No
             if e is None:
                 continue
             saved = e.get("players", []) + e.get("unidentified_players", [])
+            if recover_missing and len(saved) < 2*max_per_team:
+                if pose_cache is not None:
+                    candidates = pose_cache.get(f,[])
+                    stats['cache_frames'] += 1
+                else:
+                    if detector is None:
+                        from ..learning import params as learned_params
+                        version = vrow['learned_params_version']
+                        params = learned_params.get_version(version) if version else learned_params.get_latest()[1]
+                        detector = PoseTracker(H,track_sequence=False,max_per_team=max_per_team,
+                                               conf=float(params.get('pose_conf',.25)),
+                                               imgsz=int(params.get('pose_imgsz',1920)),recover_missing=True)
+                    candidates = [_unidentified_player(o) for o in detector.update(frame,frame_idx=f)]
+                    stats['inference_frames'] += 1
+                    stats['roi_frames'] += int(detector.last_diagnostics['roi'] is not None)
+                roi = far_roi(H,frame.shape[1],frame.shape[0])
+                # Recovery may fill missing observations, never create extra
+                # people after all match participants are already observed.
+                for p in sorted(candidates,key=lambda p:p.get('detection_confidence') or 0,reverse=True):
+                    if len(saved)>=2*max_per_team:
+                        break
+                    d = PoseDetection(tuple(p['box']),p.get('detection_confidence') or .9,p.get('kp') or [],
+                                      p.get('kp_conf') or [],p.get('observation_source','full_frame'))
+                    d.truncated = d.source=='far_roi' and roi is not None and crop_truncated(d.box,roi)
+                    _,xy,_,reason = placement(d,H,frame.shape[1],frame.shape[0])
+                    if xy is not None and not reason and not any(same_detection(d.box,q['box']) for q in saved):
+                        saved.append(dict(p))
+                        stats['added_observations'] += 1
+            if association is not None:
+                detections = [PoseDetection(tuple(p['box']),p.get('detection_confidence') or .9,[],[]) for p in saved]
+                ids = association.assign(detections,frame)
+                saved = [{**p,'track_id':int(tid)} for p,tid in zip(saved,ids)]
             if not saved:
                 continue
             obs = [
@@ -792,6 +842,8 @@ def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=No
                     keypoints=p.get("kp") or [],
                     kp_conf=p.get("kp_conf") or [],
                     team=p.get("team"),
+                    detection_confidence=p.get('detection_confidence'),
+                    observation_source=p.get('observation_source','stored'),
                 )
                 for p in saved
             ]

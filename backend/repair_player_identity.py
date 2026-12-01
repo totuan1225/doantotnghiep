@@ -17,6 +17,8 @@ def main():
     parser.add_argument('video_id')
     parser.add_argument('--anchors', type=Path)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--recover-missing',action='store_true',help='Recover missing source-frame pose detections on the staged DB')
+    parser.add_argument('--pose-cache',type=Path,help='Reuse source-validated raw pose detections from a previous staged DB')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--publish', action='store_true')
     mode.add_argument('--rollback', action='store_true')
@@ -40,7 +42,8 @@ def main():
         if args.anchors is None:
             parser.error('--anchors is required when staging')
         anchors = json.loads(args.anchors.read_text(encoding='utf-8'))
-        print(json.dumps(stage(args.video_id, anchors, directory), indent=2))
+        print(json.dumps(stage(args.video_id, anchors, directory,recover_missing=args.recover_missing,
+                               pose_cache_path=args.pose_cache), indent=2))
 
 
 if __name__ == '__main__':

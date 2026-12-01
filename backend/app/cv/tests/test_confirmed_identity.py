@@ -214,3 +214,46 @@ def test_complete_teams_can_switch_ends_without_renumbering_people():
         tracker.assign(_frame_with(swapped),obs,f)
     assert [o.number for o in obs] == [1,2,3,4]
     assert [o.team_group for o in obs] == [0,0,1,1]
+
+
+def test_brief_appearance_noise_uses_continuity_but_expires(monkeypatch):
+    tracker=_tracker()
+    obs=[_obs(BOXES[1],1)]
+    tracker.assign(_reference_image(),obs,0)
+    monkeypatch.setattr(tracker,'_person_distance',lambda descriptor,p:.65 if p.player_id==1 else .70)
+    monkeypatch.setattr(tracker,'_scores',lambda descriptor,people:sorted((.65 if p.player_id==1 else .70,p.player_id,p) for p in people))
+    for f in range(1,5):
+        tracker.assign(_reference_image(),obs,f)
+        assert obs[0].number==1 and obs[0].identity_source=='continuity'
+    tracker.assign(_reference_image(),obs,6)
+    assert obs[0].number is None, 'weak appearance cannot perpetuate an old ID indefinitely'
+
+
+def test_verified_extra_view_does_not_overwrite_owner_reference():
+    tracker=_tracker()
+    obs=[_obs(BOXES[p],p) for p in (1,2,3,4)]
+    for o in obs:o.detection_confidence=.9
+    tracker.assign(_reference_image(),obs,0)
+    original=tracker.people[0].features[0].v_hist.copy()
+    frame=_reference_image()
+    x1,y1,x2,y2=map(int,BOXES[1])
+    frame[y1:y2,x1:x2]=(0,0,180)
+    for f in range(1,16):
+        tracker.assign(frame,obs,f)
+    assert obs[0].number==1
+    assert tracker.people[0].samples
+    assert np.array_equal(tracker.people[0].features[0].v_hist,original)
+
+
+def test_ankle_projection_noise_cannot_break_a_stable_body_link(monkeypatch):
+    tracker=_tracker()
+    obs=[_obs(BOXES[1],1)]
+    tracker.assign(_reference_image(),obs,0)
+    monkeypatch.setattr(tracker,'_person_distance',lambda descriptor,p:.65 if p.player_id==1 else .70)
+    monkeypatch.setattr(tracker,'_scores',lambda descriptor,people:sorted((.65 if p.player_id==1 else .70,p.player_id,p) for p in people))
+    obs[0].court_xy=(5.,5.)
+    tracker.assign(_reference_image(),obs,1)
+    assert obs[0].number==1 and obs[0].identity_source=='continuity'
+    tracker.new_window()
+    tracker.assign(_reference_image(),obs,100)
+    assert obs[0].number is None, 'pixel continuity must not leak through a window gap'

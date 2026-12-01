@@ -1,5 +1,15 @@
 # Pass 1 & Pass 2 — Current Detection Spec
 
+> Update 2026-12-01 ([X.32](tasks/X.32.md), [DEC-0009](tracking/DECISIONS.md#dec-0009)):
+> pose inference keeps raw observations before ByteTrack association so a new
+> visible person is not hidden while awaiting track confirmation. When the far
+> court lacks detections, a calibrated crop with headroom can recover small
+> players; truncated/duplicate/wrong-half crops are rejected. Ankle confidence
+> selects foot projection. The consumer canvas hides unknown badges and can
+> draw a short dashed prediction (at most 0.2 s of source time), without pose
+> or metric attribution. Debug keeps uncertainty visible. Optional provenance:
+> `observation_source`, `detection_confidence`, `identity_source`.
+
 > Update 2026-12-01 ([X.23](tasks/X.23.md), [DEC-0008](tracking/DECISIONS.md#dec-0008)):
 > P1–P4 identify physical people throughout a clip. Serve formation, local
 > ByteTrack IDs, left/right order, and court-end changes never renumber them.
@@ -240,3 +250,10 @@ feature traces and future model training; it just carries no boundary decision.
 - `backend/app/cv/players.py` — YOLO pose, `is_serve_formation`
 - `backend/app/learning/params.py` — the tunable params
 - `backend/app/pipeline.py` — orchestration
+
+## Hiển thị đường bóng — cập nhật X.34 (2026-12-01)
+
+- Trên timeline nguồn, giới hạn bóng dùng các khoảng frame inclusive từ `ball_end_frame`, độc lập với tự bỏ khoảng nghỉ của playback. Chế độ toàn video vẫn tắt bóng ngoài các khoảng này; không dùng playback padding làm thời gian bóng sống.
+- Frontend giữ `ballSpans` riêng khi gộp các đoạn phát; metadata rỗng/chưa tải không cho phép vẽ bóng không giới hạn. Không áp frame nguồn lên video đã cắt.
+- Vệt người dùng dài 0,55 giây; nối giữa hai điểm hợp lệ tối đa 0,20 giây, có giới hạn bước nhảy và tốc độ. Nối qua điểm thiếu dùng nét đứt, chỉ phục vụ hiển thị; không ghi thành quan sát hoặc dùng cho metrics/contact/report. Mất dấu dài thì ngắt, không ngoại suy qua cuối pha.
+- Vệt gọn, đuôi nhỏ/mờ dần và một marker mới nhất; debug `/testing` giữ event/kiểu vẽ cũ. Chi tiết và bằng chứng: [X.34](tasks/X.34.md).

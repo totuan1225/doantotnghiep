@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { findActiveRallySegment, resolveRallySkipTarget, SEGMENT_BOUNDARY_EPS_S } from '../processingAdapter.js'
-import { drawBall, drawPlayers, ensureChunks, entryAt, layoutCanvas, newCache } from '../../overlayDraw.js'
+import { ballFrameBounds, ballTrailOptions, drawBall, drawPlayers, ensureChunks, entryAt, layoutCanvas, newCache } from '../../overlayDraw.js'
 
 export default function VideoPreview({ previewUrl, localFile, previewKind, playerRef,
-  skipSegments = null, overlayVideoId = null, overlayFps = 30,
+  skipSegments = null, overlaySegments = null, overlayVideoId = null, overlayFps = 30,
   onTimeChange = null, onDurationChange = null,
   showControls = true, playbackRate = 1, onPlayingChange = null,
   hideCaption = false, className = '' }) {
@@ -14,6 +14,8 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
   const canvasRef = useRef(null)
   const skipSegmentsRef = useRef(skipSegments)
   skipSegmentsRef.current = skipSegments
+  const overlaySegmentsRef = useRef(overlaySegments)
+  overlaySegmentsRef.current = overlaySegments
   const onTimeChangeRef = useRef(onTimeChange)
   onTimeChangeRef.current = onTimeChange
   const onDurationChangeRef = useRef(onDurationChange)
@@ -60,6 +62,7 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
     const cache = newCache()
     const boxRef = { current: '' }
     const fps = overlayFps || 30
+    const ballOptions = ballTrailOptions(fps)
     let raf
     const tick = () => {
       raf = requestAnimationFrame(tick)
@@ -89,20 +92,20 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
         }
       }
       const frame = Math.round(v.currentTime * fps)
-      ensureChunks(cache, overlayVideoId, 'pass2', frame)
+      ensureChunks(cache, overlayVideoId, 'pass2', frame, ballOptions.trailFrames)
       const minFrame = activeSeg ? Math.floor(activeSeg.startSeconds * fps) : -Infinity
-      const maxBallFrame = activeSeg
-        ? Math.floor((activeSeg.ballEndSeconds ?? activeSeg.endSeconds) * fps)
-        : Infinity
+      const ballBounds = ballFrameBounds(overlaySegmentsRef.current ?? segments, frame, fps)
       const entry = entryAt(cache, frame, { minFrame, maxLookback: 4 })
-      drawBall(g, cache, frame, entry, {
+      if (ballBounds) drawBall(g, cache, frame, entry, {
         events: false,
-        minFrame,
-        maxFrame: maxBallFrame,
-        maxStaleFrames: 4,
+        minFrame: ballBounds.startFrame,
+        maxFrame: ballBounds.endFrame,
+        ...ballOptions,
         sanitizeTrail: true,
+        ribbon: true,
       })
-      drawPlayers(g, cache, frame, entry, { staleLookback: 4, minFrame })
+      drawPlayers(g, cache, frame, entry, { staleLookback: 4, minFrame, showUnknownLabels: false,
+        maxPredictionFrames: Math.max(1, Math.floor(fps * .2)) })
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)

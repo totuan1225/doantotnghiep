@@ -14,7 +14,7 @@ from . import db
 
 RESULT_TABLES = ('overlays', 'contact_events', 'coaching_reports', 'player_identity_confirmations')
 INPUT_TABLES = RESULT_TABLES + ('videos', 'jobs', 'rally_labels', 'coaching_selections', 'coaching_marks', 'tip_feedback')
-ALGORITHM_VERSION = 'physical-player-v4'
+ALGORITHM_VERSION = 'physical-player-v8-pose'
 
 
 def fingerprint(con, video_id: str) -> str:
@@ -55,7 +55,8 @@ def publish(source: Path, staged: Path, video_id: str, expected: str):
             con.execute(f'INSERT INTO main.{table} ({names}) SELECT {names} FROM repaired.{table} WHERE video_id=?', (video_id,))
 
 
-def stage(video_id: str, anchor: dict, directory: Path, *, progress=print) -> dict:
+def stage(video_id: str, anchor: dict, directory: Path, *, progress=print, recover_missing=False,
+          pose_cache_path: Path | None = None) -> dict:
     from .api.player_identities import ConfirmationIn, validate_confirmation
     from .cv.confirmed_identity import ConfirmedIdentityTracker
     from .cv.pass2 import reidentify_stored_pass2
@@ -86,7 +87,20 @@ def stage(video_id: str, anchor: dict, directory: Path, *, progress=print) -> di
     snapshot(before, staged)
     with sqlite3.connect(before) as con:
         original = fingerprint(con, video_id)
-    revision = hashlib.sha256(json.dumps([ALGORITHM_VERSION, anchor], sort_keys=True).encode()).hexdigest()[:16]
+    raw_cache = None
+    if pose_cache_path is not None:
+        if not recover_missing:
+            raise ValueError('Pose cache requires recovery mode')
+        cached_manifest = json.loads((pose_cache_path.parent/'manifest.json').read_text(encoding='utf-8'))
+        if cached_manifest['video_id']!=video_id or cached_manifest['source_fingerprint']!=original:
+            raise ValueError('Pose cache does not match the current source snapshot')
+        with sqlite3.connect(f'file:{pose_cache_path.resolve().as_posix()}?mode=ro',uri=True) as con:
+            if fingerprint(con,video_id)!=cached_manifest['staged_fingerprint']:
+                raise ValueError('Pose cache changed since it was generated')
+            raw_cache = {e['f']:e.get('players',[])+e.get('unidentified_players',[])
+                         for row in con.execute("SELECT payload FROM overlays WHERE video_id=? AND source='pass2'",(video_id,))
+                         for e in json.loads(row[0])}
+    revision = hashlib.sha256(json.dumps([ALGORITHM_VERSION, anchor, recover_missing], sort_keys=True).encode()).hexdigest()[:16]
     manifest = {'video_id':video_id, 'source_fingerprint':original, 'revision':revision,
                 'algorithm': ALGORITHM_VERSION, 'reference_frame':body.reference_frame}
     try:
@@ -95,7 +109,10 @@ def stage(video_id: str, anchor: dict, directory: Path, *, progress=print) -> di
             con.execute("INSERT INTO player_identity_confirmations(video_id,status,reference_frame,players_json,updated_at)"
                         " VALUES(?,'confirmed',?,?,?) ON CONFLICT(video_id) DO UPDATE SET updated_at=excluded.updated_at",
                         (video_id, body.reference_frame, db.dumps(players), db.now()))
-        count = reidentify_stored_pass2(video_id, progress=lambda f: progress(f'identity frame {f}'))
+        recovery = {}
+        count = reidentify_stored_pass2(video_id, progress=lambda f: progress(f'identity frame {f}'),
+                                       recover_missing=recover_missing,recovery_stats=recovery,pose_cache=raw_cache)
+        manifest['pose_recovery'] = recovery
         progress(f'identity complete: {count} frames; rebuilding contacts')
         contact_detect.save_events(video_id, contact_detect.detect_contacts_for_video(video_id))
         with db.connect() as con:

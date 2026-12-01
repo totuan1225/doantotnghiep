@@ -610,18 +610,22 @@ export function buildRallySegments(sections, fps) {
       for (const seg of refined) {
         const startSeconds = Math.max(0, Number(seg.start_frame) / safeFps)
         const endSeconds = Number(seg.end_frame) / safeFps
-        const rawBallEnd = Number.isFinite(Number(seg?.ball_end_frame))
+        const rawBallEnd = seg?.ball_end_frame != null && Number.isFinite(Number(seg.ball_end_frame))
           ? Number(seg.ball_end_frame) / safeFps
           : endSeconds
         const ballEndSeconds = Math.min(endSeconds, Math.max(startSeconds, rawBallEnd))
-        spans.push({ startSeconds, endSeconds, ballEndSeconds })
+        spans.push({ startSeconds, endSeconds, ballEndSeconds, ballSpans: [{
+          startFrame: Math.max(0, Math.ceil(Number(seg.start_frame))),
+          endFrame: Math.floor(ballEndSeconds * safeFps + 1e-6),
+        }] })
       }
       continue
     }
     if (Number.isFinite(Number(section?.startFrame)) && Number.isFinite(Number(section?.endFrame))) {
       const startSeconds = Math.max(0, Number(section.startFrame) / safeFps - SEGMENT_PAD_S)
       const endSeconds = Number(section.endFrame) / safeFps + SEGMENT_PAD_S
-      if (endSeconds > startSeconds) spans.push({ startSeconds, endSeconds, ballEndSeconds: endSeconds })
+      if (endSeconds > startSeconds) spans.push({ startSeconds, endSeconds, ballEndSeconds: Number(section.endFrame) / safeFps,
+        ballSpans: [{ startFrame: Math.max(0, Math.ceil(Number(section.startFrame))), endFrame: Math.floor(Number(section.endFrame)) }] })
     }
   }
   spans.sort((a, b) => a.startSeconds - b.startSeconds)
@@ -630,6 +634,7 @@ export function buildRallySegments(sections, fps) {
     const last = merged[merged.length - 1]
     if (last && span.startSeconds <= last.endSeconds) {
       last.endSeconds = Math.max(last.endSeconds, span.endSeconds)
+      last.ballSpans.push(...span.ballSpans)
       last.ballEndSeconds = Math.max(
         last.ballEndSeconds ?? last.endSeconds,
         span.ballEndSeconds ?? span.endSeconds,

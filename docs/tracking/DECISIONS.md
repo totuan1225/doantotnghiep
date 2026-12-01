@@ -1,5 +1,21 @@
 # Quyết định kỹ thuật
 
+## DEC-0010 — Tách khoảng bóng sống khỏi playback và chỉ nối gap ở lớp vẽ
+
+- Ngày: 2026-12-01. Task: [X.34](../tasks/X.34.md), BUG-0030.
+- `skipSegments` điều khiển tự bỏ khoảng nghỉ; `overlaySegments` giới hạn đường bóng trên timeline nguồn trong mọi chế độ phát. Adapter giữ `ballSpans` theo frame inclusive, không làm mất gap khi merge/padding playback. Thiếu metadata không cho vẽ bóng vô hạn. Video đã cắt không nhận overlay theo frame nguồn.
+- Chỉ nối giữa hai điểm hợp lệ tối đa 0,20 giây với giới hạn khoảng cách/tốc độ; nét đứt thể hiện ước lượng. Vệt 0,55 giây mờ dần và chỉ giữ một marker, không ngoại suy sau phép đo cuối hoặc vượt mốc kết thúc pha. Các tham số thời gian tính theo fps; hình thức tính theo CSS pixel.
+- Không ghi điểm nối vào overlay/cache/DB, không dùng để tính contact/metrics/report. Giữ bộ vẽ debug mặc định và dữ liệu đã lưu; backend không đổi trong X.34. Lý do: tránh biến cải thiện hình thức thành phép đo giả hoặc làm cắt sớm pha bóng khi mất dấu.
+
+## DEC-0009 — Giữ raw pose trước ByteTrack, recovery có giới hạn và dự đoán chỉ để hiển thị
+
+- Ngày: 2026-12-01. Task: [X.32](../tasks/X.32.md), BUG-0028.
+- Detector trả raw observations; ByteTrack chỉ gắn local track ID, không được xóa raw box chưa được xác nhận. Mỗi sequence có associator riêng. Dùng nguồn pose đầy đủ với NMS đã có của model; chỉ gộp trùng giữa full-frame và crop.
+- Crop sân xa theo homography có phần đệm cho thân người, chỉ chạy khi thiếu quan sát; loại crop chạm mép, người nửa sân gần và duplicate. Không mở lề sân để nhận thêm người. Recovery dữ liệu cũ chỉ bổ sung số quan sát còn thiếu, không ép gán P-ID hay tạo người cho đủ số.
+- Neo người dùng là bất biến; mẫu góc nhìn chỉ thêm sau nhiều quan sát rõ và không được thắng một reference gốc đang phân biệt tốt. Continuity có thời hạn và bằng chứng độc lập từ box khi tọa độ chân nhiễu.
+- `observation_source`, `detection_confidence`, `identity_source` là metadata bổ sung tương thích payload cũ. Chỉ quan sát được quy thuộc mới vào `players`. UI người dùng có thể ẩn badge uncertainty; debug giữ lại. Box dự đoán chỉ tồn tại ở hàm vẽ, nét đứt tối đa 0,2 giây source time theo FPS, không pose giả, không sửa cache và không tính vào metrics/contact/coaching.
+- Repair trên snapshot có thể tái dùng cache raw GPU khi source/cache fingerprint khớp; không tin nhãn ID trong cache. Publish overlay/contact/coaching/confirmation cùng transaction sau review. Source video/ball/world/events và nhãn pha được bảo toàn.
+
 ## DEC-0008 — Neo danh tính người thật, tách quan sát chưa xác định và sửa clip theo snapshot
 
 - Ngày: 2026-12-01. Task: [X.23](../tasks/X.23.md), BUG-0015.

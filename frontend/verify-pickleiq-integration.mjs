@@ -242,6 +242,18 @@ const withBallEnd = buildRallySegments([
 assert.equal(withBallEnd[0].endSeconds, 255 / 30)
 assert.equal(withBallEnd[0].ballEndSeconds, 245 / 30)
 assert.equal(withBallEnd[1].ballEndSeconds, 1148 / 30)
+// Playback padding/merge must never turn the dead gap into a live-ball span.
+assert.deepEqual(segments[0].ballSpans, [
+  { startFrame: 300, endFrame: 600 }, { startFrame: 630, endFrame: 900 },
+])
+assert.deepEqual(withBallEnd[0].ballSpans, [{ startFrame: 18, endFrame: 245 }])
+const overlappingPlayback = buildRallySegments([{ refinedSegments: [
+  { start_frame: 100, end_frame: 200, ball_end_frame: 170 },
+  { start_frame: 190, end_frame: 300, ball_end_frame: 280 },
+] }], 30)
+assert.equal(overlappingPlayback.length, 1)
+assert.deepEqual(overlappingPlayback[0].ballSpans, [{ startFrame: 100, endFrame: 170 }, { startFrame: 190, endFrame: 280 }])
+assert.equal(buildRallySegments([{ refinedSegments: [{ start_frame: 100, end_frame: 200, ball_end_frame: null }] }], 30)[0].ballEndSeconds, 200 / 30)
 
 // Repeating-decimal rally starts quantized slightly early stay inside segment (no infinite seek loop):
 assert.deepEqual(findActiveRallySegment(refinedSegments, 95.13), refinedSegments[1]) // 2854/30 = 95.1333

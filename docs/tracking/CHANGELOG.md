@@ -2,6 +2,24 @@
 
 Mỗi mục có ngày, ID task, thay đổi, kết quả kiểm tra và liên kết hồ sơ. Thêm mục mới nhất ở đầu. Ghi ID các bug đã sửa nếu có.
 
+## X.34 — Đường bóng gọn hơn, nối gap ngắn và tắt đúng cuối pha
+
+2026-12-01 · [Hồ sơ X.34](../tasks/X.34.md) · BUG-0030 CLOSED · [DEC-0010](DECISIONS.md#dec-0010).
+
+- Tách giới hạn bóng sống khỏi auto-skip, giữ gap qua merge/padding, áp dụng ở cả toàn video và chỉ xem pha. Sửa null ball end và tải đuôi qua biên chunk.
+- Vệt đỏ san hô 0,55 giây, đầu rõ/đuôi mờ, một marker; nối ngắn có giới hạn bằng nét đứt, tham số theo fps và độ dày theo CSS pixel. Giữ debug và player overlay.
+- `node frontend/verify-overlay-draw.mjs`, `node frontend/verify-pickleiq-integration.mjs`, `npm.cmd run build`, `git diff --check` PASS. Chrome clip thật: 28 ca pause/tua × chế độ/viewport, 3 tốc độ, fullscreen và `/testing` đạt; frame 1934 không còn vệt, 1370/1385 có nối. Giữ nguyên 14.384 overlay entry, không chạy lại model hoặc thay báo cáo.
+
+## X.32 — Khôi phục P4 và bỏ badge P? ở giao diện người dùng
+
+2026-12-01 · [Hồ sơ X.32](../tasks/X.32.md) · BUG-0028 CLOSED · [DEC-0009](DECISIONS.md#dec-0009).
+
+- Giữ raw pose trước ByteTrack; bổ sung crop sân xa có kiểm tra calibration/truncation/NMS và confidence chân. Identity có continuity dựa trên box, hồ sơ gốc bất biến và mẫu góc nhìn đã xác minh.
+- Giao diện người dùng giữ khung trung tính cho uncertainty, không hiện badge P?; dự đoán ngắn có nét đứt chỉ ở lớp hiển thị, không tạo pose/metrics giả. Debug vẫn đọc được trạng thái.
+- Đã áp dụng v8 cho `vdpick6.mp4`: 3455/3539 đủ P1–P4; đủ bốn box 7.319→12.000 trên 14.384 frame, P4 pha 7 159→333/370 frame. Bảo toàn source geometry/ball/world/events và nhãn pha; tạo lại contact/coaching/summary/export theo snapshot, có rollback.
+- 115 pytest PASS, overlay/adapter fixtures PASS, frontend build PASS; kiểm chứng CUDA và Chrome seek/reload, canvas đủ số tại mốc bắt buộc và không P?. GPU steady khoảng 69,92ms khi cần crop, 32,53ms khi đủ người toàn ảnh. Không commit/push trong lượt triển khai này.
+- Lỗi dev server reload ngoài phạm vi được ghi BUG-0029 / X.33, có cách chạy server riêng để tiếp tục kiểm chứng.
+
 ## X.31 — Git history mới và repo cá nhân
 
 2026-12-01 · [Hồ sơ X.31](../tasks/X.31.md).

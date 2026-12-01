@@ -356,6 +356,7 @@ export default function VideoAnalysisWorkspace({
                 previewKind={videoKind}
                 playerRef={playerRef}
                 skipSegments={rallyOnlyMode ? segments : null}
+                overlaySegments={segments}
                 overlayVideoId={videoId}
                 overlayFps={fps}
                 onTimeChange={setCurrentTime}

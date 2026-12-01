@@ -15,14 +15,41 @@ const SKELETON = [
 
 export const newCache = () => ({ fetched: new Set(), byFrame: new Map() })
 
-export function ensureChunks(c, videoId, source, frame) {
+export function ensureChunks(c, videoId, source, frame, lookbackFrames = 24) {
   const ci = Math.floor(frame / CHUNK)
-  for (const idx of [ci, ci + 1]) {
+  const first = Math.floor(Math.max(0, frame - lookbackFrames) / CHUNK)
+  for (let idx = first; idx <= ci + 1; idx++) {
     if (c.fetched.has(idx)) continue
     c.fetched.add(idx)
     api.getOverlays(videoId, source, idx * CHUNK, (idx + 1) * CHUNK - 1)
       .then((r) => r.entries.forEach((e) => c.byFrame.set(e.f, e)))
       .catch(() => c.fetched.delete(idx))
+  }
+}
+
+// Inclusive SOURCE-frame bounds, independent of playback padding/auto-skip.
+// Unknown and empty metadata both hide the ball until a valid span is known.
+export function ballFrameBounds(segments, frame, fps = 30) {
+  for (const seg of segments || []) {
+    const spans = seg.ballSpans || [{
+      startFrame: Math.ceil(seg.startSeconds * fps - 1e-6),
+      endFrame: Math.floor((seg.ballEndSeconds ?? seg.endSeconds) * fps + 1e-6),
+    }]
+    for (const span of spans) {
+      if (Number.isFinite(span.startFrame) && Number.isFinite(span.endFrame)
+          && frame >= span.startFrame && frame <= span.endFrame) return span
+    }
+  }
+  return null
+}
+
+export function ballTrailOptions(fps = 30) {
+  const rate = Number.isFinite(fps) && fps > 0 ? fps : 30
+  return {
+    trailFrames: Math.max(1, Math.round(rate * .55)),
+    maxGapFrames: Math.max(1, Math.floor(rate * .2 + 1e-6)),
+    maxStaleFrames: Math.max(1, Math.floor(rate * .2 + 1e-6)),
+    fps: rate,
   }
 }
 
@@ -62,7 +89,7 @@ export function layoutCanvas(v, cv, boxRef) {
 export function sanitizeBallTrail(
   rawTrail,
   frame,
-  { maxStaleFrames = 4, maxStepPx = 65, maxJumpPx = 130 } = {},
+  { maxStaleFrames = 4, maxStepPx = 65, maxJumpPx = 130, maxGapFrames = 4 } = {},
 ) {
   if (!rawTrail.length) return []
   const chains = []
@@ -72,7 +99,7 @@ export function sanitizeBallTrail(
     for (let i = 0; i < chains.length; i++) {
       const last = chains[i][chains[i].length - 1]
       const df = pt.f - last.f
-      if (df >= 1 && df <= 4) {
+      if (df >= 1 && df <= maxGapFrames) {
         const dist = Math.hypot(pt.ball[0] - last.ball[0], pt.ball[1] - last.ball[1])
         if (dist <= maxJumpPx && dist / df <= maxStepPx && df < bestDf) {
           bestDf = df
@@ -101,6 +128,47 @@ export function sanitizeBallTrail(
   return []
 }
 
+function drawBallRibbon(g, trail, frame, trailFrames, maxGapFrames) {
+  // Convert CSS pixels to source pixels: line weight stays readable when the
+  // same source video is shown in a small panel or fullscreen.
+  const cssWidth = g.canvas?.getBoundingClientRect?.().width || g.canvas?.width || 1920
+  const unit = (g.canvas?.width || 1920) / Math.max(1, cssWidth)
+  g.save()
+  g.lineCap = 'round'
+  g.lineJoin = 'round'
+  for (let i = 1; i < trail.length; i++) {
+    const a = trail[i - 1], b = trail[i]
+    const gap = b.f - a.f
+    if (gap > maxGapFrames) continue
+    const age = (frame - (a.f + b.f) / 2) / (trailFrames + 1)
+    const opacity = Math.max(.04, 1 - age) ** 1.4
+    const width = unit * (.7 + 1.5 * Math.max(0, 1 - age))
+    // A gap is a display estimate between real observations, never a new
+    // measurement. Keep the turn at contacts/bounces; no spline overshoot.
+    g.setLineDash(gap > 1 ? [3 * unit, 3 * unit] : [])
+    g.beginPath()
+    g.moveTo(a.ball[0], a.ball[1])
+    g.lineTo(b.ball[0], b.ball[1])
+    g.lineWidth = width + 1.2 * unit
+    g.strokeStyle = `rgba(24,19,25,${.65 * opacity})`
+    g.stroke()
+    g.lineWidth = width
+    g.strokeStyle = `rgba(255,112,100,${opacity * (gap > 1 ? .55 : .95)})`
+    g.stroke()
+  }
+  const head = trail[trail.length - 1]
+  const freshness = Math.max(.15, 1 - (frame - head.f) / (maxGapFrames + 1))
+  g.setLineDash([])
+  g.beginPath()
+  g.arc(head.ball[0], head.ball[1], 3 * unit, 0, Math.PI * 2)
+  g.fillStyle = `rgba(255,112,100,${freshness})`
+  g.fill()
+  g.strokeStyle = `rgba(255,255,255,${freshness})`
+  g.lineWidth = 1.2 * unit
+  g.stroke()
+  g.restore()
+}
+
 // Ball trail from recent entries — red so it contrasts with the (often yellow)
 // pickleball itself; current position gets a white outline. `events` adds the
 // bounce/hit ring + label, which linger a few frames so they're visible at
@@ -112,15 +180,16 @@ export function drawBall(
   c,
   frame,
   entry,
-  { events = true, minFrame = -Infinity, maxFrame = Infinity, maxStaleFrames = 24, sanitizeTrail = false } = {},
+  { events = true, minFrame = -Infinity, maxFrame = Infinity, maxStaleFrames = 24,
+    sanitizeTrail = false, trailFrames = 24, maxGapFrames = 4, fps = 30, ribbon = false } = {},
 ) {
-  if (frame > maxFrame) return
+  if (frame < minFrame || frame > maxFrame) return
   let trail = []
-  for (let d = 24; d >= 0; d--) {
+  for (let d = trailFrames; d >= 0; d--) {
     const f = frame - d
     if (f < minFrame || f > maxFrame) continue
     const e = c.byFrame.get(f)
-    if (e?.ball) {
+    if (e?.ball && Number.isFinite(e.ball[0]) && Number.isFinite(e.ball[1])) {
       trail.push({
         d,
         f: e.f,
@@ -136,7 +205,8 @@ export function drawBall(
     const scale = g?.canvas?.width > 0 ? g.canvas.width / 1920 : 1
     trail = sanitizeBallTrail(trail, frame, {
       maxStaleFrames,
-      maxStepPx: 65 * scale,
+      maxGapFrames,
+      maxStepPx: 65 * scale * 30 / fps,
       maxJumpPx: 130 * scale,
     })
     if (!trail.length) return
@@ -149,11 +219,16 @@ export function drawBall(
     return
   }
 
+  if (ribbon) {
+    drawBallRibbon(g, trail, frame, trailFrames, maxGapFrames)
+    return
+  }
+
   // 1. Draw continuous trajectory path connecting consecutive points (bridges up to 4 frames)
   for (let i = 1; i < trail.length; i++) {
     const p0 = trail[i - 1]
     const p1 = trail[i]
-    if (p1.f - p0.f <= 4) {
+    if (p1.f - p0.f <= maxGapFrames) {
       const a = Math.max(0.2, 1 - (p0.d + p1.d) / 56)
       // Glowing trajectory trail ribbon
       g.beginPath()
@@ -249,7 +324,45 @@ function drawPlayerBadge(g, x1, y1, x2, label, borderColor, scale, badgeAlpha) {
 
 // Players: pass2 has them every frame; pass1 only at sparse spot-checks, so
 // fall back to the most recent entry that carried players (faded).
-export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame = -Infinity } = {}) {
+const boxOverlap = (a, b) => {
+  const w = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]))
+  const h = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]))
+  const area = w * h
+  return area / Math.max(1, (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - area)
+}
+
+// Display-only predictions never enter overlay data, contacts or coaching.
+export function displayPlayers(c, frame, entry, { minFrame = -Infinity, maxPredictionFrames = 0 } = {}) {
+  const observed = [...(entry?.players || []), ...(entry?.unidentified_players || [])]
+  const present = new Set(observed.filter((p) => !p.id_ambiguous && !p.reason).map((p) => p.num ?? p.id))
+  const candidates = new Map()
+  for (let d = 1; d <= maxPredictionFrames && frame - d >= minFrame; d++) {
+    for (const p of c.byFrame.get(frame - d)?.players || []) {
+      const id = p.num ?? p.id
+      if (id == null || present.has(id) || candidates.has(id) || p.id_ambiguous || p.reason) continue
+      candidates.set(id, { p, f: frame - d })
+    }
+  }
+  const predicted = []
+  for (const [id, { p, f }] of candidates) {
+    let dx = 0; let dy = 0
+    for (let d = 1; d <= 3 && f - d >= minFrame; d++) {
+      const prev = c.byFrame.get(f - d)?.players?.find((q) => (q.num ?? q.id) === id && !q.id_ambiguous && !q.reason)
+      if (!prev) continue
+      dx = ((p.box[0] + p.box[2] - prev.box[0] - prev.box[2]) / 2) * (frame - f) / d
+      dy = ((p.box[1] + p.box[3] - prev.box[1] - prev.box[3]) / 2) * (frame - f) / d
+      break
+    }
+    if (Math.hypot(dx, dy) > .35 * (p.box[3] - p.box[1])) continue
+    const box = p.box.map((v, i) => v + (i % 2 === 0 ? dx : dy))
+    // An unknown/crossing body is not a license to attach a remembered ID.
+    if ([...observed, ...predicted].some((q) => boxOverlap(q.box, box) > .05 || boxOverlap(q.box, p.box) > .05)) continue
+    predicted.push({ ...p, box, kp: null, kp_conf: null, display_source: 'predicted', observed_frame: f })
+  }
+  return [...observed, ...predicted]
+}
+
+export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame = -Infinity, showUnknownLabels = true, maxPredictionFrames = 0 } = {}) {
   let pentry = entry
   let stale = false
   if (!pentry?.players && !pentry?.unidentified_players) {
@@ -268,7 +381,8 @@ export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame =
   const baseAlpha = stale ? 0.45 : 1.0
   const badgeAlpha = stale ? 0.88 : 1.0
 
-  const players = [...(pentry.players || []), ...(pentry.unidentified_players || [])]
+  const current = maxPredictionFrames > 0 && pentry.f !== frame ? { players: [] } : pentry
+  const players = displayPlayers(c, frame, current, { minFrame, maxPredictionFrames })
   const isDoubles = players.some((q) => (q.num ?? q.id ?? 0) >= 3)
   for (const p of players) {
     const [x1, y1, x2, y2] = p.box
@@ -280,13 +394,15 @@ export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame =
     const color = unknown ? 'rgba(180,185,195,0.95)' : (isTeam1 ? 'rgba(88,166,255,0.95)' : 'rgba(255,146,72,0.95)')
     const label = unknown ? 'P?' : (p.num != null ? `P${p.num}` : (p.id != null ? `#${p.id}` : 'P?'))
 
-    g.globalAlpha = baseAlpha
+    const predicted = p.display_source === 'predicted'
+    g.globalAlpha = predicted ? .5 : baseAlpha
+    g.setLineDash?.(predicted ? [7, 5] : [])
     g.strokeStyle = color
     g.lineWidth = boxW
     g.strokeRect(x1, y1, x2 - x1, y2 - y1)
 
     // Pose skeleton (YOLO11-pose keypoints; [0,0] = joint not detected)
-    if (p.kp?.length >= 17) {
+    if (!predicted && p.kp?.length >= 17) {
       const ok = (i) => p.kp[i][0] > 1 && p.kp[i][1] > 1
       g.strokeStyle = color
       g.fillStyle = color
@@ -308,7 +424,10 @@ export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame =
       }
     }
 
-    drawPlayerBadge(g, x1, y1, x2, label, color, scale, badgeAlpha)
+    if (!unknown || showUnknownLabels) {
+      drawPlayerBadge(g, x1, y1, x2, label, color, scale, predicted ? .6 : badgeAlpha)
+    }
   }
   g.globalAlpha = 1.0
+  g.setLineDash?.([])
 }

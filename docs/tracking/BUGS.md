@@ -1,5 +1,33 @@
 # Sổ bug PickleIQ
 
+## BUG-0030 — Đường bóng bị đứt và còn hiển thị sau khi pha kết thúc
+
+- Ngày: 2026-12-01. Mức độ: trung bình, độ đúng overlay. Trạng thái: `CLOSED`, đã qua `VERIFIED` bằng fixture, clip thật và Chrome trước khi đóng. Task: [X.34](../tasks/X.34.md).
+- Người dùng báo đường bóng mất từng đoạn, hình thức chưa rõ và có pha kết thúc nhưng đường vẫn hiện. Chưa có frame cụ thể trong báo cáo mới; cần chốt source frame bằng audit clip thật, đầu tiên `vdpick6.mp4`.
+- Bằng chứng từ mã: chế độ toàn video truyền `skipSegments=null`, khiến giới hạn đường bóng trong VideoPreview thành vô hạn; renderer/sanitizer chỉ nối gap <=4 frame và vệt cố định 24 frame; cache không tải chunk trước khi seek lạnh tới biên chunk. Đây là các điều kiện lỗi xác định trong mã, chưa phải kết luận mọi khoảng mất đều do frontend.
+- Mong đợi: đường chỉ trong khoảng bóng sống ở cả hai chế độ; nối ngắn có bằng chứng, không nối sai/qua pha; đầu rõ, đuôi gọn và mờ dần.
+- Kế hoạch: baseline theo frame, tách overlaySegments khỏi auto-skip, sửa cache và thời lượng theo fps, render có phân biệt nối ước lượng, kiểm tra ball_end_frame nếu còn lỗi; nghiệm thu clip thật và fixture biên. Chưa sửa/publish dữ liệu.
+- Bản sửa: overlaySegments/ballSpans độc lập playback, cache lấy đuôi chunk trước, vệt 0,55 giây và nối gap có kiểm soát tối đa 0,20 giây theo fps; nét liền/đứt phân biệt quan sát/nối, một marker và đuôi mờ. Ball end null fallback đúng, merge/padding không xóa gap bóng sống.
+- Xác minh: raw tại 1934 còn bóng nhưng sau mốc API 1933 không còn nét/marker ở cả hai chế độ; 1370/1385 khắc phục đứt do giới hạn 4 frame. Chrome 28 ca frame/mode/viewport, 3 tốc độ và fullscreen thật đạt, `/testing` smoke đạt; node fixtures + build PASS. Toàn bộ 14.384 overlay entry không đổi. Không cam kết nối mất dấu dài hoặc khắc phục mọi lỗi detector bằng renderer.
+
+## BUG-0029 — Backend reload làm frontend dev npm dừng trên Windows
+
+- Ngày: 2026-12-01. Mức độ: trung bình, môi trường dev. Trạng thái: `OPEN`. Task tiếp theo: [X.33](../tasks/X.33.md); phát hiện khi review X.32.
+- Tái hiện đã quan sát: chạy hai server qua concurrently, sửa module Python, log WatchFiles báo reload rồi các tiến trình npm/cmd in `Terminate batch job (Y/N)?`; frontend thoát code 1, cổng 5173 ngừng đáp ứng trong khi backend có thể khởi động lại.
+- Chưa kết luận nguyên nhân hệ điều hành; nghi tín hiệu console/process group và shell lồng nhau. Cần trace riêng thay vì sửa tùy tiện workflow deploy trong task tracking.
+- Cách làm việc hiện tại: chạy frontend/backend trong phiên riêng, kiểm tra HTTP trước browser. Không sửa script dev trong X.32; cần nghiệm thu vòng reload/stop trong X.33.
+
+## BUG-0028 — Thiếu box người thật trong sân tại pha 7 của vdpick6.mp4
+
+- Ngày: 2026-12-01. Mức độ: cao với độ đầy đủ tracking và số liệu người chơi. Trạng thái: `CLOSED`, đã qua `VERIFIED` bằng GPU/source frames, dataset và browser trước khi đóng. Task: [X.32](../tasks/X.32.md), liên quan X.23/X.27.
+- Tái hiện: ảnh người dùng ở frame 3455 (1:55.17) và 3539 (1:57.95) vẫn thấy người sân xa bên phải nhưng thiếu box/nhãn. SQLite hiện tại và snapshot trước repair đều chỉ lưu P1/P2/P3, không có unidentified detection ở hai mốc này; các frame sát hai mốc cũng thiếu.
+- Mong đợi: người trong sân có box/ID đúng khi đủ bằng chứng; không thêm người giả, không nhận khán giả để lấp đủ bốn người.
+- Nguyên nhân chưa xác minh: cần raw detector/ByteTrack/filter trace để phân biệt detector bỏ sót, polygon exclusion hoặc court/ankle filter loại nhầm. Không đủ dữ liệu để quy toàn bộ cho ngưỡng identity.
+- Audit CUDA 2026-12-01: raw predict 1920/conf 0,25 tại 3455 chỉ có 3 người hợp lệ; hạ conf 0,10 vẫn không thấy P4. Tại 3539 raw predict có đủ 4 người, P4 confidence 0,827 nhưng overlay cũ chỉ có 3. Đã đọc callback tracking trong bản Ultralytics cài local: khi đã có track, callback giữ `result[idx]` theo danh sách track xác nhận, làm mất raw detection chưa được nối. Bản sửa sẽ chạy predict và nối ByteTrack riêng, giữ raw detection chưa xác nhận; thêm far-ROI recovery cho trường hợp raw detector thiếu.
+- Kế hoạch: audit đúng frame, sửa lớp làm mất người, thử ROI sân xa khi cần, nối lại identity gốc, xử lý lại pose và các kết quả phụ thuộc trên staging. P? là trạng thái uncertainty riêng; có thể bỏ chữ trên UI nhưng không xem đó là sửa detection. Chưa thay mã/kết quả.
+- Bản sửa đã áp dụng 2026-12-01: raw predict + ByteTrack riêng giữ detection mới, far ROI có đệm đầu/thân và chống crop nửa người/duplicate; giữ margin sân, kiểm tra confidence mắt cá và continuity có bằng chứng box độc lập. Bản staging v8 đã được publish theo snapshot. Frame 3455/3539 đều có box/ID P4 áo xanh, không dùng box dự đoán để nghiệm thu.
+- Review: 115 test liên quan PASS, fixtures/build PASS, Chrome canvas ở 3455/3539/1390 đủ P1–P4 và không P?; reload đúng revision `d63f83510c30cfaf`. Pha 7 có P4 159→333/370 frame; toàn clip đủ bốn box 7.319→12.000/14.384 frame. Giữ ball/world/events và geometry source, tạo lại 522 contact và coaching local; có backup/rollback. Không suy độ phủ thành cam kết 100% nhận diện đúng trên mọi frame chưa có nhãn độc lập.
+
 ## BUG-0027 — Hai fixture coaching chưa khớp hành vi bảo đảm độ phủ player của X.28
 
 - Ngày: 2026-12-01. Mức độ: thấp, xác minh hồi quy. Trạng thái: `OPEN`. Phát hiện khi kiểm tra [X.23](../tasks/X.23.md); hành vi liên quan [X.28](../tasks/X.28.md).

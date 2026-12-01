@@ -1,7 +1,7 @@
 # X.23 — Cố định danh tính cầu thủ xuyên suốt video (Player Identity Stabilization)
 
-> **Trạng thái**: `IN_REVIEW` — đã áp dụng bản sửa clip báo lỗi, còn nghiệm thu toàn bộ phạm vi lịch sử
-> **Bug liên quan**: `BUG-0015` — Cùng 1 người bị nhảy số P1↔P2 hoặc P3↔P4 giữa các pha bóng
+> **Trạng thái**: `IN_PROGRESS`
+> **Bug liên quan**: `BUG-0015` — Cùng 1 người bị nhảy số P1↔P2 giữa các pha bóng
 > **Video tái hiện**: `original1.mp4` — PHA 1 (frame 28) P1 trái / P2 phải → PHA 4 (frame 2412) P2 trái / P1 phải
 
 ---
@@ -11,7 +11,7 @@
 Yêu cầu hiện tại là **lập kế hoạch sửa**, chưa triển khai hoặc ghi lại kết quả phân tích. Dùng tiếp X.23 / BUG-0015 vì cùng lỗi danh tính vật lý; giữ lịch sử các lần triển khai trước. Kế hoạch bổ sung đã sẵn sàng; task tổng thể vẫn `IN_PROGRESS` vì bản code trước chưa nghiệm thu.
 
 ### Bằng chứng và giới hạn kết luận
-
+z
 - Người dùng xác nhận hai người sân xa ở pha 1–2 là trái=P3, phải=P4, nhưng cùng người đó bị đổi P3↔P4 khi sang pha 3. Ảnh đối chiếu: frame 134 (4.47 giây) và frame 1390 (46.34 giây).
 - Đọc SQLite bằng URI `mode=ro`: clip `vdpick6.mp4`, 30 FPS, 15451 frame, chưa có dòng `player_identity_confirmations`. Vì vậy code hiện tại chọn `PlayerIdentityTracker`, không chọn `ConfirmedIdentityTracker`.
 - Overlay Pass 2 frame 134: sân xa trái `id=num=3, track_id=28`, phải `id=num=4, track_id=7`. Frame 1390: trái `id=num=4, track_id=22`, phải `id=num=3, track_id=12`. Cả bốn quan sát đều `id_ambiguous=False`. Đây là bằng chứng mapping lưu đã đổi; xác nhận người thật dựa vào ảnh/phản hồi và cần audit video liên tục, không suy danh tính chỉ từ trái/phải.
@@ -383,43 +383,3 @@ flowchart LR
 - Audit crop x?c minh P3 ?o tr?ng, P4 ?o xanh ??m; t?i frame 1300/1390 mapping ?? ??o. So descriptor frame 1390 v?i neo frame 134 cho kho?ng c?ch ??ng th?p h?n r? r?ng (?o tr?ng?P3 0.291 so P4 0.528; ?o xanh?P4 0.300 so P3 0.470). Clip d?ng nh?nh legacy ch?a c? neo.
 - ?i?u ch?nh tri?n khai: gi? API x?c nh?n ban ??u b?t bi?n; th?m c?ng c? repair local d?nh cho clip ?? c? k?t qu?, dry-run tr?n b?n sao DB tr??c khi publish atomically. T?i s? d?ng neo frame 134 theo ng??i d?ng ?? ch? r?. Kh?ng m? kh?a PUT mapping t?y ti?n gi?a l?c ?? c? report.
 - Baseline tests tr??c s?a: 26 passed, 7 failed; 7 l?i ? fixture `_FullObs` thi?u `track_id` so v?i h?p ??ng `PlayerObs`. S?a fixture c?ng ki?m th? h?nh vi m?i, kh?ng coi baseline l? PASS.
-
-### ?i?u ch?nh sau review staging ? 2026-12-01
-
-- ?? t?m frame sai ??u ti?n quan s?t ???c ? ??u window m?i: frame 1256 g?n ?o xanh ??m th?nh P3; frame 1265 ?o tr?ng c?n P3 nh?ng t?i 1270 b? ??i th?nh P4. H? s? m?u ?o l?c ??u v?n ph?n bi?t ???c hai ng??i; track m?i v? c?ch gh?p/neo c? ?? duy tr? nh?m mapping.
-- B?n staging v3 ???c xem to?n b? 26 m?c crop (m?c l?i + ??i di?n c?c pha) tr??c publish. Ph?t hi?n th?m frame 14755: P2 quay m?t tr??c ?o t?i b? gh?p sang P4; **kh?ng publish v3**. B? sung gi?i h?n theo ??i ?? x?c minh v? probe ??i s?n ?? hai ??i trong nhi?u frame cho `ConfirmedIdentityTracker`; ghi version v4.
-- ?? b? sung histogram HSV v?ng qu?n ?? ph?n bi?t hai ?o tr?ng ? `original1.mp4`; ki?m tra tr?c ti?p source frames 95 v? 2412 x?c nh?n c? P1/P2 ??ng ng??i, kh?ng ch? n? b?ng unknown. Ph?p ??i chi?u `vd3 oick.mp4` hi?n ch? l? smoke/abstention tr?n 3 m?c, ch?a c? ground truth ?? ?? k?t lu?n h?t identity switch.
-- K?t qu? tr??c final review: 47 test identity/API/repair ??t; 56 test contact/frame metrics/report stats/match summary ??t ? l?n ch?y tr??c (t?ng l?c ?? 101 v?i 45 test identity). Adapter fixtures v? overlay fixtures PASS, build PASS. Hai test coaching c? l?i ???c ghi ri?ng BUG-0027; kh?ng s?a logic coaching trong task n?y.
-
-## K?t qu? tri?n khai v? t? review ? 2026-12-01
-
-- Quy?t ??nh: [DEC-0008](../tracking/DECISIONS.md#dec-0008). ?? review ph?n thay ??i so v?i b?n m? ??u phi?n t?i `data/debug/x23-identity/before/`; gi? nguy?n thay ??i c? s?n kh?c trong working tree, kh?ng commit/push.
-- `cv/identity.py`: descriptor th?n/qu?n v? reference g?c; x?c minh track t?i s? d?ng, ch?n gh?p m? h?/cost qu? cao, c?n nhi?u frame cho track m?i, kh?ng EMA t? ambiguity; h?t h?n v? tr? c? v? kh?ng renumber ngay c? tr??c l?n serve ??u ti?n.
-- `cv/confirmed_identity.py`: gi? h? s? g?c, n?i tracklet c? continuity, ba frame x?c nh?n, gate ??i/orientation v? abstention. Profile g?c/s? gi? qua window; tests ki?m tra ??i tr?i/ph?i, track ID t?i s? d?ng, che khu?t, ??i s?n v? ?o quay m?t tr??c kh?c m?u.
-- `cv/pass2.py` v? canvas: kh?ng fallback track ID th?nh ID ng??i; l?u ??y ?? geometry c?a quan s?t ch?a x?c ??nh ?? s?a l?i ???c; v? P? trung t?nh; t?nh speed ch? t? ID tin c?y li?n ti?p, kh?ng n?i qua frame/window thi?u. Reidentify ghi tr?n overlay trong transaction.
-- `identity_repair.py`, `repair_player_identity.py`: validate neo b?ng c?ng validator API; stage tr?n b?n sao SQLite, t?i t?o contact/coaching/summary/export, publish theo video atomically v? ch?n khi input thay ??i ho?c c? job ?ang ch?y. Test g?m clip t?ng h?p gi?i m? th?t, kh?i ph?c v? rollback gi?a transaction.
-- `audit_player_identity.py`: ??c SQLite `mode=ro`, xu?t crop/frame/ID ??i chi?u, h? tr? DB staging. Crop/DB/export th?t ch? ? data/debug ?? ignore.
-
-### Clip ?? s?a tr?n server
-
-- Clip `vdpick6.mp4`, neo frame 134 theo ?nh ng??i d?ng: P1 h?ng/qu?n tr?ng, P2 v?ng neon/qu?n ?en, P3 ?o tr?ng, P4 ?o xanh ??m. ?? l?u confirmation ?? l?n ph?n t?ch l?i ti?p t?c d?ng ??ng neo.
-- Th? m?c b?n ???c ?p d?ng: `data/debug/x23-identity/vdpick6-v4/`, g?m `before.db`, `staged.db`, `manifest.json`, `checks.json`, `match-summary.json`, `match-export.json` v? crop audit. Revision `30ef2cfe58197925`, algorithm `physical-player-v4`.
-- X? l? 14.384 frame overlay; 49.073 quan s?t ngu?n ??u c?n geometry sau repair. 45.281 c? ID (92,27%), 3.792 ch?a x?c ??nh (7,73%), kh?ng ID tr?ng trong m?t frame. ?? ki?m tra ball/world/event kh?ng ??i tr?n m?i frame. 31 quan s?t P3 s?t l??i c? `team` near do nhi?u foot/court nh?ng crop v?n ??ng ?o tr?ng; kh?ng d?ng ph?a s?n t?c th?i ?? t? ??i danh t?nh.
-- ?? xem 26 m?c crop ??i di?n c?c pha/m?c l?i; frame 134 v? 1390 ??u gi? P3 tr?ng/P4 xanh. Frame 14755 P4 ??ng ng??i ?o xanh s?n xa; P2 quay m?t tr??c t?i ???c ?? P? khi ch?a ?? b?ng ch?ng. Kh?ng tuy?n b? 0 switch tr?n c?c frame ch?a c? nh?n ng??i th?t ??c l?p.
-- Contact t?o l?i: 446 s? ki?n. Coaching t?o l?i t? s? li?u m?i b?ng template c?c b?, kh?ng g?i LLM ngo?i; kh?ng gi? prose g?n nh?m ng??i t? report c?. Summary/stats/export truy v?n t? c?ng k?t qu? m?i. Kh?ng thay t?p demo `tran_dau_mau_export.json` c?a ng??i d?ng.
-- Publish ?? ch?y th?nh c?ng: t? backend, `.venv/Scripts/python.exe repair_player_identity.py 90ab745f4a46448e8b777a815a262de1 --output ../data/debug/x23-identity/vdpick6-v4 --publish`.
-- Rollback n?u c?n, tr??c khi clip c? thay ??i m?i: c?ng l?nh thay `--publish` b?ng `--rollback`. Fingerprint ch?n ghi ?? thay ??i sau repair; test ?? x?c minh kh?i ph?c ??ng clip v? kh?ng ch?m clip kh?c.
-
-### Ki?m tra cu?i
-
-- `pytest` cho `cv/tests/test_identity.py`, `cv/tests/test_confirmed_identity.py`, `tests/test_player_identities.py`, `tests/test_identity_repair.py`, `rallyanalysis/tests/test_contact_detect.py`, `test_frame_metrics.py`, `test_report_stats.py`, `test_match_summary.py`: **103 passed**.
-- `node frontend/verify-overlay-draw.mjs`: PASS, g?m quan s?t unknown kh?ng ???c hi?n th? th?nh P3 t? track ID=3. `node frontend/verify-pickleiq-integration.mjs`: PASS. `npm.cmd run build`: PASS.
-- `original1.mp4`: d?ng h? s? source frame 27, replay ?o?n ng?n tr??c m?c 95, 2412 v? 7000. Frame 95 P1/P2 ??ng th? t? neo; frame 2412 s?a ??ng ng??i P1 ?ang mang nh?n c? P2 v? ng??c l?i. Kh?ng s?a DB/clip n?y. B?ng ch?ng `data/debug/x23-identity/reference-regression.json`.
-- `vd3 oick.mp4`: ch? smoke ba ?o?n source, c? quan s?t kh?ng x?c ??nh v? ch?a g?n nh?n ng??i th?t ?? k?t lu?n mappings sau ??i s?n. Ch?a nghi?m thu ??y ?? clip h?i quy n?y.
-- Test coaching m? r?ng: 152 passed, 2 failed trong l?n ch?y tr??c; hai failure l? h?nh vi template coverage ?? t?n t?i trong coaching kh?ng s?a ? task n?y, ghi [BUG-0027](../tracking/BUGS.md#bug-0027). Kh?ng b?o to?n suite xanh.
-- ?? kh?i ??ng l?i hai dev server b?ng `npm.cmd run dev` sau ki?m tra ??ng c?ng/PID. HTTP c? auth owner x?c nh?n confirmation frame 134; overlay frame 134/1390/14755 ??ng revision; GET match-summary/report-stats/coaching-report th?nh c?ng. `/` v? `/testing` ??u HTTP 200. ??y l? smoke HTTP v? canvas fixtures; ch?a thao t?c browser t??ng t?c v? phi?n kh?ng c? c?ng c? browser.
-- C?n t?i l?i trang (Ctrl+F5) ?? b? cache overlay trong b? nh? c?a phi?n ?ang m?.
-
-### Tr?ng th?i sau b?n giao
-
-B?n s?a v? d? li?u c?a clip ng??i d?ng b?o ?? ?p d?ng. Gi? X.23 ? IN_REVIEW v? BUG-0015 m? cho ph?n nghi?m thu l?ch s? r?ng h?n: nh?n ng??i th?t to?n b? original1/vd3, m?i window/??i s?n, v? browser t??ng t?c cho lu?ng x?c nh?n c?. Kh?ng coi c?c ph?n ch?a ki?m ch?ng l? DONE. Kh?ng c?n thao t?c tri?n khai ?ang ch?y cho clip ?? s?a.

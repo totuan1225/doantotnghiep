@@ -5,7 +5,7 @@ never create or renumber a person. Uncertain observations have no player ID.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import itertools
 import math
 
@@ -56,6 +56,10 @@ class _Person:
     features: tuple
     xy: tuple | None = None
     last_frame: int = -1000000
+    last_visual_frame: int = -1000000
+    visual_streak: int = 0
+    samples: list = field(default_factory=list)
+    last_box: tuple | None = None
 
 
 class ConfirmedIdentityTracker:
@@ -92,6 +96,9 @@ class ConfirmedIdentityTracker:
         for person in self.people:
             person.xy = None
             person.last_frame = -1000000
+            person.last_visual_frame = -1000000
+            person.visual_streak = 0
+            person.last_box = None
 
     def consume_reconciled(self):
         return []
@@ -99,6 +106,27 @@ class ConfirmedIdentityTracker:
     def assign_numbers_at_serve(self, obs):
         # Confirmation is the only authority for official numbers.
         return
+
+    @staticmethod
+    def _person_distance(descriptor, person):
+        return min(_appearance_distance(descriptor, features)
+                   for features in [person.features, *person.samples])
+
+    def _scores(self,descriptor,people):
+        original=sorted((_appearance_distance(descriptor,p.features),p.player_id,p) for p in people)
+        # A clear owner reference must not become ambiguous merely because
+        # additional view samples resemble another kit in a different pose.
+        if original[0][0]<=self.MAX_APPEARANCE_DISTANCE and (len(original)==1 or original[1][0]-original[0][0]>=self.APPEARANCE_MARGIN):
+            return original
+        return sorted((self._person_distance(descriptor,p),p.player_id,p) for p in people)
+
+    @staticmethod
+    def _position_consistent(person, observation, dt):
+        if person.xy is not None and math.dist(observation.court_xy,person.xy)<=.35+5*dt:
+            return True
+        # A noisy ankle can jump in homography space while the same observed
+        # body barely moves. Require box overlap as independent evidence.
+        return person.last_box is not None and _iou(observation.box,person.last_box)>.35
 
     def _check_orientation(self, valid, descriptors, frame_idx):
         """A different-shirt view cannot move one person to the opposing team.
@@ -136,6 +164,8 @@ class ConfirmedIdentityTracker:
         self._orientation_probe = (0, frame_idx)
         for p in self.people:
             p.xy, p.last_frame = None, -1000000
+            p.last_visual_frame, p.visual_streak = -1000000, 0
+            p.last_box = None
         return True
 
     def assign(self, frame, obs, frame_idx: int):
@@ -146,6 +176,7 @@ class ConfirmedIdentityTracker:
         for o in obs:
             o.slot = o.number = o.team_group = None
             o.identity_ambiguous = True
+            o.identity_source = None
         if not self._check_orientation(valid, descriptors, frame_idx):
             return
         for index, o in enumerate(valid):
@@ -153,7 +184,7 @@ class ConfirmedIdentityTracker:
             if o.team not in ('near','far'):
                 continue
             people = [p for p in self.people if p.group == group]
-            scores = sorted((_appearance_distance(descriptors[index], p.features), p.player_id, p) for p in people)
+            scores = self._scores(descriptors[index],people)
             score, _, person = scores[0]
             decisive = len(scores) == 1 or scores[1][0] - score >= self.APPEARANCE_MARGIN
             reference_overlap = sorted(((_iou(o.box, p.reference_box), p.player_id, p) for p in self.people), reverse=True)
@@ -177,12 +208,13 @@ class ConfirmedIdentityTracker:
             if linked is None or linked.xy is None:
                 continue
             dt = (frame_idx - linked.last_frame) / self.fps
-            distance = math.dist(o.court_xy, linked.xy)
-            own_score = _appearance_distance(descriptors[index], linked.features)
+            own_score = self._person_distance(descriptors[index], linked)
             # Short, unoccluded continuity may bridge a same-kit appearance tie,
             # but cannot override a clearly better match to another person.
-            if (0 < dt <= .25 and distance <= .35 + 5 * dt
-                    and own_score <= self.MAX_APPEARANCE_DISTANCE and own_score <= score + .035):
+            visual_age = (frame_idx-linked.last_visual_frame)/self.fps
+            appearance_limit = self.MAX_APPEARANCE_DISTANCE + (.12 if 0 < visual_age <= .15 else 0)
+            if (0 < dt <= .25 and self._position_consistent(linked,o,dt)
+                    and own_score <= appearance_limit and own_score <= score + .035):
                 proposed.append((own_score, index, linked))
         # One slot per frame. Competing near-tied detections remain unlabelled.
         claimed = set()
@@ -210,13 +242,31 @@ class ConfirmedIdentityTracker:
             linked = tid > 0 and self._links.get(tid) == person.player_id
             dt = (frame_idx - person.last_frame) / self.fps
             continuous = (linked and person.xy is not None and 0 < dt <= .25
-                          and math.dist(o.court_xy, person.xy) <= .35 + 5 * dt)
+                          and self._position_consistent(person,o,dt))
             if (index, person.player_id) not in reference_matches and not continuous and count < self.REACQUIRE_FRAMES:
                 continue
+            distances = sorted(self._person_distance(descriptors[index],p) for p in self.people if p.group==person.group)
+            visual = (score <= self.MAX_APPEARANCE_DISTANCE
+                      and (len(distances)==1 or distances[1]-distances[0]>=self.APPEARANCE_MARGIN))
+            o.identity_source = 'reference' if (index,person.player_id) in reference_matches else ('appearance' if visual else 'continuity')
+            if visual or (index,person.player_id) in reference_matches:
+                person.visual_streak = person.visual_streak+1 if 0 < frame_idx-person.last_visual_frame <= 2 else 1
+                person.last_visual_frame = frame_idx
+                reference_score = _appearance_distance(descriptors[index],person.features)
+                rival_reference = min((_appearance_distance(descriptors[index],p.features)
+                                       for p in self.people if p.group==person.group and p.player_id!=person.player_id),default=2.)
+                # New view samples require sustained clear association. The
+                # owner reference is never overwritten, including after gaps.
+                if (person.visual_streak>=12 and len(person.samples)<4 and continuous
+                        and reference_score<=.60 and reference_score+.12<=rival_reference
+                        and (len(distances)==1 or distances[1]-distances[0]>=.15)
+                        and score>=.08 and (getattr(o,'detection_confidence',None) or 0)>=.5):
+                    person.samples.append(descriptors[index])
             o.slot = o.number = person.player_id
             o.team_group = person.group
             o.identity_ambiguous = False
             person.xy, person.last_frame = o.court_xy, frame_idx
+            person.last_box = o.box
             if getattr(o, "track_id", 0) > 0:
                 self._links[o.track_id] = person.player_id
             claimed.add(person.player_id)
