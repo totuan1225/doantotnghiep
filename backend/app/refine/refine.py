@@ -40,6 +40,7 @@ from .io_loaders import (Pass1Window, TrackingData, load_pass1_windows,
                          load_tracking, load_video)
 from .postprocess import postprocess
 from .serve_gate import ServeGateResult, score_serve, snap_end
+from .phase_geometry import net_faults
 from ..paths import repo_root
 
 log = logging.getLogger("refine.run")
@@ -202,7 +203,11 @@ def refine_window(window: Pass1Window, td: TrackingData, cfg: RefineConfig,
         return dbg
     feats = compute_features(td, cfg)
     p = classifier.predict_proba(feats)
-    segs, state = postprocess(p, cfg)
+    held = td.held_by
+    barriers = (held[np.clip(np.rint(feats.t * td.fps - td.f0).astype(int),
+                            0, td.n - 1)] > 0) if held is not None else None
+    segs, state = postprocess(p, cfg, barriers=barriers)
+    terminals = net_faults(td)
     fps = td.fps
     dbg = WindowDebug(window=window, feats=feats, p_live=p, state=state,
                       segments=[(float(feats.t[s.start]),
@@ -305,6 +310,19 @@ def refine_window(window: Pass1Window, td: TrackingData, cfg: RefineConfig,
             # tracking dropouts during an otherwise continuous rally.
             ev_t, snap_kind = t_end, "live_falling_edge"
         end = min(span_hi, ev_t + cfg.post_roll_s)
+        if held is not None:
+            held_t = (np.flatnonzero(held > 0) + td.f0) / fps
+            following = held_t[(held_t > max(start, anchor)) & (held_t <= end)]
+            preceding = held_t[(held_t >= start) & (held_t < anchor)]
+            if len(following):
+                end = min(end, float(following[0]) - 1 / fps)
+            if len(preceding):
+                start = max(start, float(preceding[-1]) + 1 / fps)
+        terminal = next((e for e in terminals
+                         if max(start, anchor) + .5 <= e['frame'] / fps <= end), None)
+        if terminal is not None:
+            ev_t, snap_kind = terminal['frame'] / fps, 'image_net_fault'
+            end = min(end, ev_t + cfg.phase_terminal_tail_s)
         diag = {
             "checks": _gate_checks(gate, cfg, mean_p) + [
                 {"name": "refined_duration_s", "value": round(end - start, 4),
@@ -317,7 +335,11 @@ def refine_window(window: Pass1Window, td: TrackingData, cfg: RefineConfig,
             "raw_segment": raw_seg,
             "anchor_t": round(anchor, 4), "anchor_source": anchor_source,
             "snap_end_t": round(ev_t, 4), "snap_end_kind": snap_kind,
+            "phase_policy_version": 2,
+            "phase_anchor_start_frame": int(round(max(start, anchor - cfg.pre_roll_s) * fps)),
         }
+        if terminal is not None:
+            diag['phase_terminal'] = terminal
         if end - start < cfg.min_rally_s:
             dbg.records.append(_record(window, fps, "rejected", "too_short",
                                        start, end, mean_p, gate.score, cross10, diag))
@@ -327,6 +349,23 @@ def refine_window(window: Pass1Window, td: TrackingData, cfg: RefineConfig,
         accepted.append(rec)
         dbg.records.append(rec)
 
+    # A preparation fragment and a live fragment can borrow the same serve.
+    # Only the latter has independent crossings; keep its complete exchange.
+    duplicates = []
+    for left, right in zip(accepted, accepted[1:]):
+        ld, rd = left['diagnostics'], right['diagnostics']
+        if (ld.get('anchor_source') == rd.get('anchor_source') == 'serve_contact'
+                and abs(ld['anchor_t'] - rd['anchor_t']) <= .2
+                and left['refined_end_frame'] >= right['refined_start_frame']
+                and left['confidence']['net_crossings_per_10s'] == 0
+                and right['confidence']['net_crossings_per_10s'] > 0
+                and ld['raw_segment'][1] <= ld['anchor_t'] + .15):
+            left.update(verdict='rejected', rejection_reason='no_serve',
+                        refined_start=None, refined_end=None,
+                        refined_start_frame=None, refined_end_frame=None)
+            ld['stage'] = 'duplicate_serve_context'
+            duplicates.append(left)
+    accepted = [r for r in accepted if r not in duplicates]
     if len(accepted) > 1:   # window split into several rallies
         spans = [[r["refined_start"], r["refined_end"]] for r in accepted]
         for r in accepted:

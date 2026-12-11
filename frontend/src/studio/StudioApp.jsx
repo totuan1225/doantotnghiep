@@ -6,6 +6,7 @@ import {
   listPastClips,
   loadClipResults,
   normalizeMatchSummary,
+  resumeAutomaticProcessing,
   resumeReviewState,
   submitRallySelections,
 } from '../pickleiq/processingAdapter.js'
@@ -179,11 +180,9 @@ export default function StudioApp({ user, onLogout, onOpenAdmin, onSwitchToTesti
         setActiveNav(openVideo ? 'video' : 'overview')
         return
       }
-      if (clip.status === 'needs-identity') {
-        // Studio upload whose P1–P4 anchor was never saved, so Pass 1 was
-        // deliberately never queued — go back to that step instead of
-        // polling a job that doesn't exist.
-        setResumeSession({ videoId: clip.id, stage: 'identity', pass1Output: null, pass2Output: null })
+      if (clip.status === 'needs-start' || clip.status === 'needs-identity') {
+        await resumeAutomaticProcessing(clip.id)
+        setResumeSession({ videoId: clip.id, stage: 'pass1', pass1Output: null, pass2Output: null })
         setActiveNav('pipeline')
         return
       }
@@ -201,7 +200,8 @@ export default function StudioApp({ user, onLogout, onOpenAdmin, onSwitchToTesti
       }
       if (clip.status === 'processing') {
         if (clip.resumeStage === 'identity') {
-          setResumeSession({ videoId: clip.id, stage: 'identity', pass1Output: null, pass2Output: null })
+          await resumeAutomaticProcessing(clip.id)
+          setResumeSession({ videoId: clip.id, stage: 'pass1', pass1Output: null, pass2Output: null })
           setActiveNav('pipeline')
           return
         }
@@ -333,29 +333,6 @@ export default function StudioApp({ user, onLogout, onOpenAdmin, onSwitchToTesti
               <span>LIVE LOCAL</span>
             </div>
 
-            {readyClips.length > 0 && (
-              <select
-                className="studio-clip-select"
-                aria-label="Chọn clip hiện tại"
-                value={activeVideoId || ''}
-                onChange={(e) => {
-                  const chosen = readyClips.find((c) => c.id === e.target.value)
-                  if (chosen) hydrateReadyClip(chosen.id)
-                }}
-              >
-                {readyClips.map((c) => (
-                  <option key={c.id} value={c.id}>{c.filename}</option>
-                ))}
-              </select>
-            )}
-
-            {activeNav !== 'overview' && activeNav !== 'pipeline' && !activeNav.startsWith('sport-') && (
-              <button type="button" className="studio-btn-primary" onClick={startFreshUpload}>
-                <span className="material-symbols-outlined" style={{ fontSize: 16 }}>add</span>
-                Phân tích mới
-              </button>
-            )}
-
             <div className="studio-account-chip">
               {onOpenAdmin && <button type="button" className="studio-account-logout" onClick={onOpenAdmin}>Quản trị</button>}
               <div className="studio-account-avatar" aria-hidden="true">
@@ -372,7 +349,7 @@ export default function StudioApp({ user, onLogout, onOpenAdmin, onSwitchToTesti
           </div>
         </header>
 
-        <main className="studio-main">
+        <main className={`studio-main${activeNav === 'video' ? ' studio-main-analysis' : ''}`}>
           {bannerError && (
             <div className="studio-card" style={{ borderColor: 'rgba(255,180,171,0.4)', color: 'var(--st-error)', padding: '12px 16px' }}>
               {bannerError}

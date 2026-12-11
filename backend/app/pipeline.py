@@ -552,7 +552,7 @@ def _upload_pass1_terminal_progress(video_id: str, status: str, message: str) ->
         log.warning("could not upload terminal pass1 progress for %s", video_id, exc_info=True)
 
 
-def start_processing(video_id: str) -> dict:
+def start_processing(video_id: str, *, first_only: bool = False, automatic: bool = False) -> dict:
     """Kick off Pass 1 immediately (background). Pass 2 no longer auto-runs
     after it: it's now user-triggered from the Rally Analysis tab once the
     user has reviewed Pass 1's candidates and picked what to include/draw
@@ -560,12 +560,14 @@ def start_processing(video_id: str) -> dict:
     _build_do_pass2_selections) — Pass 2 used to blindly process 100% of
     Pass 1's candidate windows, most of which a user typically doesn't want
     analyzed."""
-    player_identities.require_confirmation(video_id)
+    if not automatic:
+        player_identities.require_confirmation(video_id)
     version, params = learned_params.get_latest()
     params = _with_hw_overrides(params)
-    with db.connect() as con:
-        con.execute("UPDATE videos SET learned_params_version=? WHERE id=?",
-                    (version, video_id))
+    if not first_only:
+        with db.connect() as con:
+            con.execute("UPDATE videos SET learned_params_version=? WHERE id=?",
+                        (version, video_id))
 
     def do_pass1(handle: JobHandle) -> None:
         _ensure_local_video(video_id)
@@ -597,7 +599,22 @@ def start_processing(video_id: str) -> dict:
             if STORAGE_BACKEND == "s3":
                 _upload_pass1_terminal_progress(video_id, "done", "")
 
-    job_id = runner.submit(video_id, "pass1", do_pass1)
+    def prepare(con):
+        from . import auto_player_profiles
+        from fastapi import HTTPException
+        video = con.execute('SELECT match_type FROM videos WHERE id=?',(video_id,)).fetchone()
+        if video is None:
+            raise HTTPException(404,'video not found')
+        if (con.execute('SELECT 1 FROM overlays WHERE video_id=? LIMIT 1',(video_id,)).fetchone()
+                or con.execute('SELECT 1 FROM coaching_reports WHERE video_id=? LIMIT 1',(video_id,)).fetchone()
+                or con.execute('SELECT 1 FROM rally_labels WHERE video_id=? LIMIT 1',(video_id,)).fetchone()
+                or con.execute("SELECT 1 FROM jobs WHERE video_id=? AND status IN ('queued','running')",(video_id,)).fetchone()):
+            raise HTTPException(409,'Clip đã có tiến trình hoặc kết quả; hãy mở tiến trình hiện có.')
+        auto_player_profiles.begin(video_id,video['match_type'],con=con)
+        con.execute('UPDATE videos SET learned_params_version=? WHERE id=?',(version,video_id))
+
+    job_id = (runner.submit_first(video_id,'pass1',do_pass1,prepare if automatic else None)
+              if first_only else runner.submit(video_id, "pass1", do_pass1))
     return {"job_id": job_id, "learned_params_version": version}
 
 

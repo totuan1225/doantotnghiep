@@ -2,12 +2,36 @@
 from __future__ import annotations
 
 import numpy as np
+from dataclasses import replace
 
 from ..classifiers import RulesClassifier
 from ..config import RefineConfig
 from ..io_loaders import Pass1Window, TrackingData
 from ..refine import refine_window
 from .synth import FPS, serve_rally_scene, toss_scene, two_rally_scene
+
+
+def test_possession_splits_high_live_probability_without_losing_next_serve(monkeypatch):
+    from .. import refine as module
+    from ..features import compute_features
+    from ..serve_gate import score_serve
+    td, contact, _ = serve_rally_scene(rally_s=12,tail_s=2)
+    gate=score_serve(compute_features(td,CFG),contact+.8,contact+5.5,CFG,
+                     search_from=contact-1)
+    td.held_by=np.zeros(td.n,np.int32)
+    td.held_by[240:300]=1  # measured possession at 8–10 seconds
+    class AlwaysLive:
+        def predict_proba(self,feats):return np.full(len(feats.t),.95)
+    def serve(_feats,start,end,_cfg,**kwargs):
+        return replace(gate,contact_t=3. if start<8 else 10.5)
+    monkeypatch.setattr(module,'score_serve',serve)
+    monkeypatch.setattr(module,'snap_end',lambda _,a,b,c:(b,'falling_edge'))
+    result=refine_window(Pass1Window('both',0,td.n-1),td,CFG,AlwaysLive())
+    rallies=[r for r in result.records if r['verdict']=='rally']
+    assert len(rallies)==2
+    assert rallies[0]['refined_end_frame']<240
+    assert 300<=rallies[1]['refined_start_frame']<=315
+    assert rallies[1]['refined_end_frame']>=td.n-2
 
 CFG = RefineConfig()
 
@@ -34,14 +58,16 @@ def test_split_window_emits_two_records_same_id():
     assert rallies[0]["refined_end"] <= rallies[1]["refined_start"]
 
 
-def test_end_snaps_to_last_bounce_not_hysteresis_lapse():
+def test_missing_ball_tail_does_not_prove_a_terminal_bounce():
     td, t_contact, t_last_bounce = serve_rally_scene(tail_s=4.0)
     w = Pass1Window("w-end", int((t_contact - 1) * FPS), td.n - 1)
     dbg = refine_window(w, td, CFG, RulesClassifier(CFG))
     rallies = [r for r in dbg.records if r["verdict"] == "rally"]
     assert len(rallies) == 1
-    want = t_last_bounce + CFG.post_roll_s
-    assert abs(rallies[0]["refined_end"] - want) < 0.6
+    # This fixture has no observations after the bounce. It cannot establish
+    # rest, a fault, or the end of a point; preserve the classifier boundary.
+    assert rallies[0]['diagnostics']['snap_end_kind'] == 'live_falling_edge'
+    assert rallies[0]['refined_end'] > t_last_bounce + CFG.post_roll_s + 1
     # start anchored at serve contact minus pre-roll
     assert abs(rallies[0]["refined_start"] - (t_contact - CFG.pre_roll_s)) < 0.6
 

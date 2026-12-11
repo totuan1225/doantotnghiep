@@ -130,6 +130,25 @@ class JobRunner:
             )
         return True
 
+    def submit_first(self, video_id: str, kind: str, fn, prepare=None) -> str:
+        """Reserve the first job atomically; repeated resume cannot supersede it."""
+        with db.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            previous = con.execute('SELECT id FROM jobs WHERE video_id=? AND kind=? ORDER BY created_at DESC LIMIT 1',
+                                   (video_id,kind)).fetchone()
+            if previous:
+                return previous['id']
+            if prepare:
+                prepare(con)
+            job_id = db.new_id()
+            con.execute('INSERT INTO jobs(id,video_id,kind,status,created_at,updated_at) VALUES(?,?,?,?,?,?)',
+                        (job_id,video_id,kind,'queued',db.now(),db.now()))
+        job = Job(id=job_id,video_id=video_id,kind=kind,fn=fn)
+        with self._lock:
+            self._jobs[job_id] = job
+        self._q.put(job)
+        return job_id
+
     def cancel_video(self, video_id: str) -> int:
         with self._lock:
             ids = [j.id for j in self._jobs.values() if j.video_id == video_id]

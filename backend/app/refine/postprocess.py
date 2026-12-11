@@ -79,15 +79,26 @@ def merge_segments(segs: list[Segment], max_gap: int) -> list[Segment]:
 
 
 def postprocess(p_live: np.ndarray, cfg: RefineConfig,
-                hz: float | None = None) -> tuple[list[Segment], np.ndarray]:
+                hz: float | None = None, barriers: np.ndarray | None = None) -> tuple[list[Segment], np.ndarray]:
     """Full Stage C. Returns (segments, smoothed bool state) — the state array
     is what diagnostics plot alongside raw P(live)."""
     hz = hz or cfg.feature_hz
     state = hysteresis(p_live, cfg.enter_thresh, cfg.exit_thresh)
+    if barriers is not None:state[barriers]=False
     state = live_ratio_filter(state, cfg.live_ratio,
                               max(1, int(round(cfg.ratio_window_s * hz))))
+    if barriers is not None:state[barriers]=False
     segs = to_segments(state)
-    segs = merge_segments(segs, max(1, int(round(cfg.merge_gap_s * hz))))
+    if barriers is None:
+        segs = merge_segments(segs, max(1, int(round(cfg.merge_gap_s * hz))))
+    else:
+        merged=[]
+        for segment in segs:
+            if (merged and segment.start-merged[-1].end<=max(1,int(round(cfg.merge_gap_s*hz)))
+                    and not barriers[merged[-1].end:segment.start].any()):
+                merged[-1]=Segment(merged[-1].start,segment.end)
+            else:merged.append(segment)
+        segs=merged
     # Noise-blip filter only — NOT the real duration gate (that's min_rally_s,
     # applied post-trim in refine.py after serve gate / anchor / snap_end have
     # run). Using the full min_rally_s here would kill a real rally that a

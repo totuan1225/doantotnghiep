@@ -10,7 +10,7 @@ import json
 import logging
 
 import numpy as np
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from .. import db, storage_s3
@@ -18,10 +18,23 @@ from ..config import STORAGE_BACKEND
 from ..cv import court, overlays
 from ..cv.court import CameraModel
 from ..cv.video_io import iter_frames
-from ..rallyanalysis.active_play import is_supported_rally_span, trim_active_play_spans_with_ball_end
+from ..rallyanalysis.active_play import is_supported_rally_span, player_end_frame, trim_active_play_spans_with_ball_end
 
 router = APIRouter()
 log = logging.getLogger("api.annotate")
+
+
+@router.get('/videos/{video_id}/player-heatmap')
+def get_player_heatmap(video_id: str, start_frame: int | None = Query(None, ge=0),
+                       end_frame: int | None = Query(None, ge=0)):
+    """Bounded occupancy response; video ownership is enforced by authz middleware."""
+    from ..rallyanalysis.player_heatmap import get_heatmap
+    try:
+        return get_heatmap(video_id, start_frame, end_frame)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 # ---------------------------------------------------------------- labels ---
@@ -91,14 +104,18 @@ def _refine_records(video_id: str, regenerate: bool = False) -> tuple[list[dict]
 
 def _tighten_refined_spans(
     video_id: str, records: list[dict], *, excluded_spans: list[dict] | None = None,
+    player_ends: dict | None = None,
+    trajectory_ends: dict | None = None,
 ) -> dict[int, list[tuple[int, int, int]]]:
     """Trim each kept refine record's span to active play `(start, end, ball_end)`."""
     with db.connect() as con:
-        vrow = con.execute("SELECT fps FROM videos WHERE id=?", (video_id,)).fetchone()
-        labels = con.execute("SELECT id,meta FROM rally_labels WHERE video_id=? AND source='pass1'", (video_id,)).fetchall()
+        vrow = con.execute("SELECT fps,width FROM videos WHERE id=?", (video_id,)).fetchone()
+        labels = con.execute("SELECT id,meta,start_frame,end_frame FROM rally_labels WHERE video_id=? AND source='pass1'", (video_id,)).fetchall()
     drawn_ids = {row["id"] for row in labels if db.loads(row["meta"], {}).get("user_drawn")}
     fps = float(vrow["fps"]) if vrow and vrow["fps"] else 30.0
     reader = overlays.OverlayReader(video_id, "pass2")
+    from ..rallyanalysis.refined_bounds import record_frame_limits, adjust_record_spans, terminal_frame
+    limits=record_frame_limits(records,fps,drawn_ids)
     out: dict[int, list[tuple[int, int, int]]] = {}
     for idx, r in enumerate(records):
         if r.get("verdict") != "rally":
@@ -106,29 +123,50 @@ def _tighten_refined_spans(
         rs, re = r.get("refined_start_frame"), r.get("refined_end_frame")
         if rs is None or re is None:
             continue
-        sf = max(int(rs), int(r["pass1_start_frame"]))
+        sf,ef=limits[idx]
         # `refined_end_frame` includes the accepted post-roll after Pass 1's
         # coarse falling edge. Clamping it back to the raw Pass 1 edge can cut
         # a live rally short even though the refiner found later ball activity.
         # Pass 2 processed padded windows, so these frames are available here.
-        ef = int(re)
-        if ef <= sf:
-            sf, ef = int(rs), int(re)
         entries = reader.read_range(sf, ef)
         live_score = None if r.get("pass1_window_id") in drawn_ids else (r.get("confidence") or {}).get("mean_p_live")
         spans = trim_active_play_spans_with_ball_end(entries, sf, ef, fps)
+        if r.get('pass1_window_id') not in drawn_ids:
+            spans = adjust_record_spans(r, spans, fps)
         out[idx] = []
         for a, b, ball_end in spans:
             if is_supported_rally_span(entries, a, b, fps, live_score):
                 out[idx].append((a, b, ball_end))
+                if player_ends is not None:
+                    player_ends[(a,b)] = min(player_end_frame(entries,a,b,fps), terminal_frame(r,a,b))
             elif excluded_spans is not None:
                 excluded_spans.append({"start_frame": a, "end_frame": b,
                                        "reason": "no_live_play_evidence"})
+    from ..rallyanalysis.reviewed_spans import apply_reviews
+    flat = [dict(record_index=i, window_id=records[i]['pass1_window_id'],
+                 start_frame=a, end_frame=b, ball_end_frame=ball,
+                 player_end_frame=(player_ends or {}).get((a, b), b))
+            for i, spans in out.items() for a, b, ball in spans]
+    reviewed = apply_reviews(flat, [dict(row) for row in labels], excluded=excluded_spans,
+                             context_reader=reader)
+    out = {i: [] for i in out}
+    for s in reviewed:
+        a, b = s['start_frame'], s['end_frame']
+        out[s['record_index']].append((a, b, s['ball_end_frame']))
+        if player_ends is not None:
+            player_ends[(a, b)] = s['player_end_frame']
+        if trajectory_ends is not None:
+            from ..rallyanalysis.trajectory_display import trajectory_end_frame
+            trajectory_ends[(a, b)] = trajectory_end_frame(
+                reader.read_range(a, b), a, b, s['ball_end_frame'], fps,
+                int(vrow['width'] or 1920) if vrow else 1920)
     return out
 
 
 def _group_windows(records: list[dict],
-                   spans_by_idx: dict[int, list[tuple[int, int, int]]] | None = None) -> list[dict]:
+                   spans_by_idx: dict[int, list[tuple[int, int, int]]] | None = None,
+                   player_ends: dict | None = None,
+                   trajectory_ends: dict | None = None) -> list[dict]:
     """One entry per Pass 1 window (records with the same window uuid — i.e. a
     split window — collapse into one). AI kept the window iff ANY child segment
     survived as a rally."""
@@ -163,12 +201,15 @@ def _group_windows(records: list[dict],
                         "start_frame": a,
                         "end_frame": b,
                         "ball_end_frame": ball_end,
+                        "trajectory_end_frame": (trajectory_ends or {}).get((a,b),ball_end),
+                        "player_end_frame": (player_ends or {}).get((a,b),b),
                     })
             else:
                 segments.append({
                     "start_frame": r["refined_start_frame"],
                     "end_frame": r["refined_end_frame"],
                     "ball_end_frame": r["refined_end_frame"],
+                    "player_end_frame": r["refined_end_frame"],
                 })
         windows.append({
             "pass1_start_frame": r0["pass1_start_frame"],
@@ -240,8 +281,11 @@ def get_refined(video_id: str, regenerate: int = 0):
     if not records:
         return {"exists": False, "windows": [], "rallies": [], "rejected": 0}
     excluded_rallies: list[dict] = []
-    spans_by_idx = _tighten_refined_spans(video_id, records, excluded_spans=excluded_rallies)
-    windows = _group_windows(records, spans_by_idx)
+    player_ends = {}
+    trajectory_ends = {}
+    spans_by_idx = _tighten_refined_spans(video_id, records, excluded_spans=excluded_rallies,
+                                       player_ends=player_ends, trajectory_ends=trajectory_ends)
+    windows = _group_windows(records, spans_by_idx,player_ends,trajectory_ends)
     stale = _attach_grades(windows, _load_grades(video_id))
     rallies = []
     for idx, r in enumerate(records):
@@ -258,6 +302,8 @@ def get_refined(video_id: str, regenerate: int = 0):
                 "start_frame": a,
                 "end_frame": b,
                 "ball_end_frame": ball_end,
+                "trajectory_end_frame": trajectory_ends.get((a,b),ball_end),
+                "player_end_frame": player_ends.get((a,b),b),
                 "serve_gate_score": score,
             })
     rejected = sum(1 for w in windows if w["ai_verdict"] != "rally")

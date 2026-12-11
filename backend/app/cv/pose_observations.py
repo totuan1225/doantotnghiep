@@ -39,7 +39,7 @@ def decode(result, offset=(0, 0), source='full_frame') -> list[PoseDetection]:
             points[valid] += (dx, dy)  # Missing [0,0] keypoints must stay missing.
         global_box = tuple(float(x) for x in box + (dx, dy, dx, dy))
         h,w = result.orig_shape
-        truncated = source=='far_roi' and crop_truncated(global_box,(dx,dy,dx+w,dy+h))
+        truncated = source in ('far_roi', 'player_roi') and crop_truncated(global_box,(dx,dy,dx+w,dy+h))
         detections.append(PoseDetection(global_box,
                                         float(scores[i]), points.tolist(),
                                         kc[i].tolist() if kc is not None else [], source,truncated))
@@ -58,24 +58,104 @@ def ground_contact(d: PoseDetection) -> tuple[float, float]:
     return fallback
 
 
-def placement(d: PoseDetection, H, width: int, height: int):
+def placement(d: PoseDetection, H, width: int, height: int, *, continuing=False):
     x1,y1,x2,y2 = d.box
     foot = ground_contact(d)
     if d.truncated:
         return foot,None,None,'crop_truncated'
-    if in_excluded((x1+x2)/2, (y1+y2)/2, width, height):
+    if not continuing and in_excluded((x1+x2)/2, (y1+y2)/2, width, height):
         return foot, None, None, 'exclusion_center'
     if H is None:
         return foot, None, None, None
     xy = court.img_to_court(H, np.array([foot]))[0]
-    # Preserve X.27's spectator guard; recovery does not widen the court.
-    if not (np.all(np.isfinite(xy)) and -.45 <= xy[0] <= court.COURT_W+.45
-            and -1.8 <= xy[1] <= court.COURT_L+2.2):
+    if not np.all(np.isfinite(xy)):
+        return foot, None, None, 'invalid_projection'
+    # Strict region for NEW people. A validated observed participant may
+    # continue beyond the lines; the geometry remains measured, never clamped.
+    if not continuing and not (-.45 <= xy[0] <= court.COURT_W+.45
+                               and -1.8 <= xy[1] <= court.COURT_L+2.2):
         return foot, None, None, 'court_filter'
     xy = tuple(float(v) for v in xy)
     if d.source=='far_roi' and xy[1] >= court.NET_Y:
         return foot,None,None,'recovery_wrong_half'
     return foot, xy, court.side_of_net(xy[1]), None
+
+
+class PlayerContinuation:
+    """Admission of observed athletes outside the initial court region.
+
+    Seeds require an attributed, unambiguous athlete. Every renewal needs a
+    real detection, recent motion AND appearance evidence, and a unique match.
+    No predicted boxes or player IDs are returned by this class.
+    """
+    def __init__(self, fps=30.):
+        self.fps = float(fps) if fps and fps > 0 else 30.
+        self.people = {}
+
+    def matches(self, detections, frame, frame_idx):
+        from .confirmed_identity import _features, _appearance_distance
+        # Age by source frame, including repair/inference gaps.
+        self.people = {pid:s for pid,s in self.people.items()
+                       if 0 < (frame_idx-s['frame'])/self.fps <= .25}
+        proposals = []
+        for i,d in enumerate(detections):
+            if d.truncated or d.confidence < .25:
+                continue
+            if any(j != i and overlap(d.box,q.box) > .08 for j,q in enumerate(detections)):
+                continue
+            features = _features(frame,d.box,d.keypoints)
+            for pid,s in self.people.items():
+                dt = (frame_idx-s['frame'])/self.fps
+                a,b = d.box,s['box']
+                ah,bh = max(1.,a[3]-a[1]),max(1.,b[3]-b[1])
+                distance = np.hypot((a[0]+a[2]-b[0]-b[2])/2, a[3]-b[3])
+                if not (.65 <= ah/bh <= 1.55 and
+                        (overlap(a,b) > .25 or distance/bh <= .12+2*dt)):
+                    continue
+                recent = _appearance_distance(features,s['features'])
+                anchor = _appearance_distance(features,s['anchor'])
+                if recent <= .28 and anchor <= .60:
+                    proposals.append((recent + .1*distance/bh,i,pid))
+        matches = {}
+        for cost,i,pid in sorted(proposals):
+            if i in matches or pid in matches.values():
+                continue
+            rivals = [v for v,j,p in proposals if (j==i and p!=pid) or (p==pid and j!=i)]
+            if rivals and min(rivals)-cost < .06:
+                continue
+            matches[i] = pid
+        return matches
+
+    def observe(self, frame, observations, frame_idx, continued=None):
+        from .confirmed_identity import _features
+        continued = continued or {}
+        for i,o in enumerate(observations):
+            if o.court_xy is None or (o.detection_confidence is not None and o.detection_confidence < .25):
+                continue
+            # An overlap must not become a seed even if an older identity
+            # implementation happened to assign a number to it.
+            if any(q is not o and overlap(o.box,q.box) > .08 for q in observations):
+                continue
+            pid = o.slot if o.slot is not None and not o.identity_ambiguous else continued.get(i)
+            if pid is None:
+                continue
+            features = _features(frame,o.box,o.keypoints)
+            previous = self.people.get(pid)
+            self.people[pid] = dict(frame=frame_idx,box=o.box,features=features,
+                                   anchor=previous['anchor'] if previous else features)
+
+    def recovery_rois(self, width, height, frame_idx):
+        rois = []
+        for s in self.people.values():
+            if not 0 < (frame_idx-s['frame'])/self.fps <= .25:
+                continue
+            x1,y1,x2,y2 = s['box']
+            bw,bh = x2-x1,y2-y1
+            roi = (max(0,int(x1-bw)), max(0,int(y1-.4*bh)),
+                   min(width,int(x2+bw)), min(height,int(y2+.4*bh)))
+            if roi[2]-roi[0] >= 64 and roi[3]-roi[1] >= 64:
+                rois.append((s['box'],roi))
+        return rois
 
 
 def overlap(a, b) -> float:

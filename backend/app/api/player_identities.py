@@ -40,6 +40,16 @@ def get_player_identities(video_id: str):
     return player_identities.get_confirmation(video_id) or {"status": "unconfirmed", "players": []}
 
 
+@router.get('/videos/{video_id}/match-type-suggestion')
+def suggest_match_type(video_id: str):
+    video=_video(video_id)
+    # Explicit uploads and immutable confirmations already know the format.
+    if video.get('match_type') in ('singles','doubles'):
+        return {'status':'selected','match_type':video['match_type'],'sampled_frames':0}
+    from ..cv.match_type_preview import suggest
+    return suggest(video)
+
+
 @router.get("/videos/{video_id}/player-identities/frame")
 def get_reference_frame(video_id: str, frame: int = Query(ge=0)):
     image = player_identities.reference_image(_video(video_id), frame)

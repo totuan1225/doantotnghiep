@@ -231,3 +231,71 @@ def test_video_detail_exposes_the_confirmation_state(client):
     # ...but switching formats would desync the anchor from the cap.
     changed = client.patch(f"/api/videos/{VIDEO}", headers=headers(), json={"match_type": "doubles"})
     assert changed.status_code == 409
+
+
+@pytest.mark.parametrize('match_type',['auto','singles','doubles'])
+def test_confirmation_upload_accepts_auto_and_never_starts_jobs(client,tmp_path,monkeypatch,match_type):
+    monkeypatch.setattr(media,'VIDEO_DIR',tmp_path/'uploads')
+    monkeypatch.setattr(media,'STORAGE_BACKEND','local')
+    monkeypatch.setattr(media,'RUN_PROCESSING',True)
+    def forbidden(*args,**kwargs):raise AssertionError('Pass 1 before identity confirmation')
+    monkeypatch.setattr(media.pipeline,'start_processing',forbidden)
+    path=_write_clip(tmp_path/'new-clip')
+    response=client.post('/api/videos',headers=headers(),data={'match_type':match_type,'confirm_players':'true'},
+                         files={'file':(path.name,path.read_bytes(),'video/mp4')})
+    assert response.status_code==200,response.text
+    uploaded=response.json()
+    assert uploaded['match_type']==match_type
+    assert uploaded['awaiting_player_confirmation'] and uploaded['job_id'] is None
+    vid=uploaded['id']
+    assert client.get(f'/api/videos/{vid}/player-identities',headers=headers()).json()['status']=='pending'
+    with db.connect() as con:assert not con.execute('SELECT 1 FROM jobs WHERE video_id=?',(vid,)).fetchone()
+    # Auto is resolved to a concrete roster only when the owner confirms it.
+    saved=client.put(f'/api/videos/{vid}/player-identities',headers=headers(),json=payload('doubles' if match_type=='auto' else match_type))
+    assert saved.status_code==200,saved.text
+
+
+def test_format_suggestion_is_read_only_owned_and_explicit_formats_skip_cv(client,monkeypatch):
+    from app.cv import match_type_preview
+    calls=[]
+    monkeypatch.setattr(match_type_preview,'suggest',lambda video:calls.append(video['id']) or {'status':'detected','match_type':'doubles','sampled_frames':12})
+    with db.connect() as con:con.execute("UPDATE videos SET match_type='auto' WHERE id=?",(VIDEO,))
+    result=client.get(f'/api/videos/{VIDEO}/match-type-suggestion',headers=headers())
+    assert result.status_code==200 and result.json()['match_type']=='doubles'
+    assert calls==[VIDEO]
+    assert client.get(f'/api/videos/{VIDEO}/match-type-suggestion',headers=headers('other')).status_code==404
+    with db.connect() as con:
+        assert con.execute('SELECT match_type FROM videos WHERE id=?',(VIDEO,)).fetchone()[0]=='auto'
+        assert not con.execute('SELECT 1 FROM jobs WHERE video_id=?',(VIDEO,)).fetchone()
+    client.put(f'/api/videos/{VIDEO}/player-identities',headers=headers(),json=payload('singles'))
+    result=client.get(f'/api/videos/{VIDEO}/match-type-suggestion',headers=headers()).json()
+    assert result['match_type']=='singles' and result['status']=='selected'
+    assert calls==[VIDEO]
+
+
+def test_pass1_never_changes_format_after_identity_confirmation(client):
+    from app.cv.pass1 import _auto_detect_match_type
+    assert client.put(f'/api/videos/{VIDEO}/player-identities',headers=headers(),json=payload('singles')).status_code==200
+    assert _auto_detect_match_type(VIDEO,[(2,2,4)]*10)=='singles'
+    with db.connect() as con:
+        assert con.execute('SELECT match_type FROM videos WHERE id=?',(VIDEO,)).fetchone()[0]=='singles'
+
+
+def test_pass1_still_detects_legacy_auto_and_corrects_unconfirmed_format(client):
+    from app.cv.pass1 import _auto_detect_match_type
+    with db.connect() as con:con.execute("UPDATE videos SET match_type='auto' WHERE id=?",(VIDEO,))
+    assert _auto_detect_match_type(VIDEO,[(1,1,2)]*10)=='singles'
+    assert _auto_detect_match_type(VIDEO,[(2,2,4)]*10)=='doubles'
+
+
+def test_auto_suggestion_busy_and_missing_calibration_allow_manual_fallback(client,monkeypatch):
+    from app import pipeline
+    with db.connect() as con:
+        con.execute("UPDATE videos SET match_type='auto' WHERE id=?",(VIDEO,))
+        con.execute("INSERT INTO jobs(id,video_id,kind,status,created_at,updated_at) VALUES('busy',?,'pass1','running',1,1)",(OTHER,))
+    busy=client.get(f'/api/videos/{VIDEO}/match-type-suggestion',headers=headers()).json()
+    assert busy['match_type'] is None and busy['reason']=='busy'
+    with db.connect() as con:con.execute("DELETE FROM jobs WHERE id='busy'")
+    monkeypatch.setattr(pipeline,'effective_calibration',lambda _: (None,None,None))
+    result=client.get(f'/api/videos/{VIDEO}/match-type-suggestion',headers=headers()).json()
+    assert result['match_type'] is None and result['reason']=='calibration_required'

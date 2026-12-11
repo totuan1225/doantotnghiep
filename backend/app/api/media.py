@@ -13,7 +13,7 @@ from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from .. import db, pipeline, player_identities, results_export, self_stop, storage_s3
+from .. import db, pipeline, player_identities, results_export, self_stop, storage_s3, auto_player_profiles
 from ..config import RUN_PROCESSING, STORAGE_BACKEND, VIDEO_DIR
 from ..cv.mp4_faststart import ensure_faststart
 from ..cv.video_io import probe
@@ -48,17 +48,17 @@ def _write_upload_and_probe(src_file, dest: Path, safe_name: str):
 
 @router.post("/videos")
 async def upload_video(file: UploadFile, request: Request, match_type: str = Form("auto"),
-                       confirm_players: bool = Form(False)):
+                       confirm_players: bool = Form(False), automatic_players: bool = Form(False)):
     # Capacity per side is 1 for singles (1 player per side), 2 for doubles.
     # When 'auto', Pass 1 will auto-detect match type from on-court player counts.
     if match_type not in _VIDEO_FIELD_VALUES["match_type"]:
         raise HTTPException(400, f"match_type must be one of {' | '.join(_VIDEO_FIELD_VALUES['match_type'])}")
+    if confirm_players and automatic_players:
+        raise HTTPException(422,'Chỉ chọn một chế độ nhận diện người chơi.')
     if confirm_players and (not RUN_PROCESSING or STORAGE_BACKEND != "local"):
         raise HTTPException(409, "Xác nhận Player trước phân tích hiện cần backend xử lý local; chưa hỗ trợ worker cloud.")
     # The anchor is drawn on a full-resolution frame, so the clip must live on
     # THIS machine (same reason as the guard above) — see player_identities.reference_image.
-    if confirm_players and match_type not in ("singles", "doubles"):
-        raise HTTPException(422, "Xác nhận Player cần chọn thể thức đánh đơn hoặc đánh đôi (không dùng Tự động).")
     video_id = db.new_id()
     user_id = request.state.user["id"]
     safe_name = os.path.basename(file.filename or "video.mp4")
@@ -101,6 +101,9 @@ async def upload_video(file: UploadFile, request: Request, match_type: str = For
         if confirm_players:
             con.execute("INSERT INTO player_identity_confirmations(video_id,status,updated_at) VALUES (?,'pending',?)",
                         (video_id, db.now()))
+        elif automatic_players:
+            from ..auto_player_profiles import begin
+            begin(video_id,match_type,con=con)
     if confirm_players:
         job = {"job_id": None, "awaiting_player_confirmation": True}
     elif RUN_PROCESSING:
@@ -116,7 +119,7 @@ async def upload_video(file: UploadFile, request: Request, match_type: str = For
         job = {"job_id": None, "queued_for_cloud": True}
     return {"id": video_id, "filename": safe_name, "fps": meta.fps,
             "width": meta.width, "height": meta.height,
-            "frame_count": meta.frame_count, **job}
+            "frame_count": meta.frame_count, "match_type": match_type, **job}
 
 
 @router.get("/videos")
@@ -155,7 +158,15 @@ def get_video(video_id: str):
     # silently. The frontend uses this to hide the Cancel button for them.
     return {**dict(row), "jobs": out_jobs, "exclusion_zones": zones_as_lists(),
             "player_identity": player_identities.get_confirmation(video_id),
+            "player_identity_profile": auto_player_profiles.get(video_id),
             "run_processing": RUN_PROCESSING}
+
+
+@router.post('/videos/{video_id}/start-automatic')
+def start_automatic(video_id: str):
+    if not RUN_PROCESSING:
+        raise HTTPException(409,'Tiếp tục clip đang chờ hiện cần backend xử lý local.')
+    return pipeline.start_processing(video_id,first_only=True,automatic=True)
 
 
 @router.patch("/videos/{video_id}")
@@ -184,7 +195,9 @@ def update_video(video_id: str, body: VideoUpdateIn):
             confirmed = con.execute(
                 "SELECT 1 FROM player_identity_confirmations WHERE video_id=? AND status='confirmed'",
                 (video_id,)).fetchone()
-            if confirmed:
+            automatic = con.execute("SELECT 1 FROM player_identity_profiles WHERE video_id=? AND status='ready'",
+                                    (video_id,)).fetchone()
+            if confirmed or automatic:
                 raise HTTPException(
                     409, "Clip đã xác nhận P1–P4 theo thể thức này. Không tự đổi thể thức sau khi xác nhận.")
         sets = ", ".join(f"{name}=?" for name in fields)

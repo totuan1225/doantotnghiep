@@ -55,11 +55,11 @@ def test_infer_rally_outcome_bounce_rules():
     assert infer_rally_outcome(ito, 0, 60, 30.0)[:2] == ("near", "winner_in_then_out")
 
 
-def test_infer_rally_outcome_position_fallbacks_and_no_data():
+def test_last_position_does_not_prove_outcome_and_missing_data_stays_unknown():
     exiting = [{"f": 1, "world": [3, 9]}, {"f": 2, "world": [3, 10]}, {"f": 30, "world": [3, COURT_L + 1]}]
-    assert infer_rally_outcome(exiting, 0, 40, 30.0)[:2] == ("near", "opponent_exit_out")
+    assert infer_rally_outcome(exiting, 0, 40, 30.0)[:2] == (None, "undetermined")
     dead = [{"f": 1, "world": [3, 2]}, {"f": 2, "world": [3, 3]}, {"f": 30, "world": [3, 4]}]
-    assert infer_rally_outcome(dead, 0, 40, 30.0)[:2] == ("near", "in_court_dead_winner")
+    assert infer_rally_outcome(dead, 0, 40, 30.0)[:2] == (None, "undetermined")
     assert infer_rally_outcome([], 0, 40, 30.0)[:2] == (None, "no_ball_data")
 
 
@@ -88,15 +88,15 @@ def _player(pid: int, team: str, y: float) -> dict:
 
 def test_compute_match_summary_multi_rally_and_sparse_degradation():
     rallies = [{"id": "a", "start_frame": 0, "end_frame": 60}, {"id": "b", "start_frame": 60, "end_frame": 120}]
-    # In-court final positions produce an inferred winner for each rally.
+    # Positions without terminal proof cannot create a winner.
     overlays = {
         "a": [{"f": 1, "world": [3, 2]}, {"f": 2, "world": [3, 3]}, {"f": 30, "world": [3, 4], "players": [_player(1, "far", 2), _player(2, "near", 11)]}],
         "b": [{"f": 61, "world": [3, COURT_L + 1]}, {"f": 90, "world": [3, COURT_L + 2], "players": [_player(1, "far", 2), _player(2, "near", 11)]}],
     }
     contacts = [{"frame_idx": f} for f in [5, 10, 20, 70, 75, 90]]
     got = compute_match_summary("v", rallies, overlays, contacts, 30.0, frame_count=300, match_type="singles")
-    assert got["total_rallies"] == 2 and got["determined_rallies"] == 2
-    assert got["team_a"]["score"] == 0 and got["team_b"]["score"] == 2
+    assert got["total_rallies"] == 2 and got["determined_rallies"] == 0
+    assert got["team_a"]["score"] is None and got["team_b"]["score"] is None
     assert got["total_shots"] == 3 and got["avg_shots_per_rally"] == 1.5
     assert got["longest_rally_shots"] == 2 and got["duration_seconds"] == 10.0
     assert got["active_duration_seconds"] == 4.0
@@ -114,7 +114,7 @@ def test_compute_match_summary_multi_rally_and_sparse_degradation():
 
 def test_compute_match_summary_tracks_team_scores_across_side_switch():
     rallies = [{"id": "r1", "start_frame": 0, "end_frame": 60}, {"id": "r2", "start_frame": 60, "end_frame": 120}]
-    # R1: P1-P2 on near (Team B) wins; R2: after end switch, P1-P2 stands on far and wins again!
+    # The roster survives a side switch even when outcomes are unknown.
     overlays = {
         "r1": [
             {"f": 1, "world": [3, 2]},
@@ -135,8 +135,28 @@ def test_compute_match_summary_tracks_team_scores_across_side_switch():
     }
     got = compute_match_summary("sw", rallies, overlays, [], 30.0, frame_count=120, match_type="doubles")
     assert got["switched_sides"] is True
-    assert got["team_a"]["players"] == ["P3", "P4"] and got["team_a"]["score"] == 0
-    assert got["team_b"]["players"] == ["P1", "P2"] and got["team_b"]["score"] == 2
+    assert got["team_a"]["players"] == ["P3", "P4"] and got["team_a"]["score"] is None
+    assert got["team_b"]["players"] == ["P1", "P2"] and got["team_b"]["score"] is None
+
+
+def test_infer_rally_outcome_handles_terminal_net_and_tail_out_without_dead_frame():
+    # Terminal net fault near end_frame gives point to opposite side.
+    sub_net = [
+        {"f": 10, "world": [3.0, 4.0]},
+        {"f": 55, "world": [3.0, 6.5], "evt": {"kind": "net", "side": "far"}},
+    ]
+    winner, reason, _ = infer_rally_outcome(sub_net, 0, 60, 30.0)
+    assert winner == "near"
+    assert reason == "opponent_net"
+
+    # Out-of-bounds bounce in final 1.0s when dead_f is None still resolves.
+    sub_out = [
+        {"f": 10, "world": [3.0, 10.0]},
+        {"f": 48, "world": [7.2, 11.0], "evt": {"kind": "bounce", "side": "near", "in": False}},
+    ]
+    winner2, reason2, _ = infer_rally_outcome(sub_out, 0, 60, 30.0)
+    assert winner2 == "near"
+    assert reason2 == "opponent_out"
 
 
 if __name__ == "__main__":

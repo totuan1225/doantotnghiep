@@ -1,6 +1,10 @@
 """Stage D on scripted scenes (spec test 3)."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+import numpy as np
+import pytest
+from .. import serve_gate
 from ..classifiers import RulesClassifier
 from ..config import RefineConfig
 from ..features import compute_features
@@ -15,6 +19,23 @@ from .synth import (_lerp, add_doubles_players, blank, drill_scene,
 CFG = RefineConfig()
 
 
+@pytest.mark.parametrize('local_formation,contact_fit,accepted',[(.4,.2,False),(.7,.2,True),(.4,.5,True)])
+def test_formation_compensation_belongs_to_the_candidate_contact(monkeypatch,local_formation,contact_fit,accepted):
+    t=np.arange(0,10,1/30)
+    held=np.where(t<3,.7,local_formation)
+    feats=SimpleNamespace(native_t=t,formation_held=held,formation_pose_native=np.ones(len(t)),
+                          crossings_t=np.array([6.7,7.5]),ball_visible_native=np.ones(len(t),bool),
+                          td=SimpleNamespace(ball_xy=np.tile([3.,1.],(len(t),1))))
+    monkeypatch.setattr(serve_gate,'_formation_window',lambda *_:(0.,8.))
+    monkeypatch.setattr(serve_gate,'_contact_candidates',lambda *_:[(6.,np.array([3.,1.]),8.)])
+    monkeypatch.setattr(serve_gate,'_server_fit',lambda *_:(contact_fit,0.))
+    monkeypatch.setattr(serve_gate,'_ballistic_contact',lambda *_:None)
+    monkeypatch.setattr(serve_gate,'_flight_and_landing',lambda _,__,side,___:(1. if side is not None else .8,0.))
+    result=score_serve(feats,3.,8.,CFG)
+    assert (result.pass_path is not None)==accepted
+    if accepted:assert result.components['pre_serve']==pytest.approx(local_formation)
+
+
 def test_gate_accepts_legal_serve_with_deadzone_gap():
     """The scripted serve keeps the ball hidden in the server's deadzone
     until contact — the gate must still find it and anchor there."""
@@ -26,6 +47,17 @@ def test_gate_accepts_legal_serve_with_deadzone_gap():
     assert g.components["contact"] > 0.3
     assert g.contact_t is not None
     assert abs(g.contact_t - t_contact) < 0.35
+
+
+def test_observed_possession_vetoes_direct_and_ballistic_contacts(monkeypatch):
+    td, contact, _ = serve_rally_scene()
+    feats=compute_features(td,CFG)
+    td.held_by=np.ones(td.n,np.int32)
+    monkeypatch.setattr(serve_gate,'_ballistic_contact',
+                        lambda *_:(1.,contact,14.,np.array([4.5,14.])))
+    result=score_serve(feats,contact+.8,contact+5.5,CFG,search_from=contact-1)
+    assert result.contact_t is None
+    assert result.components['contact']==0
 
 
 def test_gate_rejects_toss_to_partner():

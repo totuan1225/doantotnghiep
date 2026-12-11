@@ -43,14 +43,74 @@ export function ballFrameBounds(segments, frame, fps = 30) {
   return null
 }
 
+// People follow the accepted rally, not the last observed ball or playback
+// padding. Keep individual spans when adjacent playback segments were merged.
+export function playerFrameBounds(segments, frame, fps = 30) {
+  for (const seg of segments || []) {
+    const spans = seg.playerSpans || [{
+      startFrame: Math.ceil(seg.startSeconds * fps - 1e-6),
+      endFrame: Math.floor(seg.endSeconds * fps + 1e-6),
+    }]
+    for (const span of spans) {
+      if (Number.isFinite(span.startFrame) && Number.isFinite(span.endFrame)
+          && frame >= span.startFrame && frame <= span.endFrame) return span
+    }
+  }
+  return null
+}
+
 export function ballTrailOptions(fps = 30) {
   const rate = Number.isFinite(fps) && fps > 0 ? fps : 30
   return {
-    trailFrames: Math.max(1, Math.round(rate * .55)),
+    trailFrames: Math.max(1, Math.round(rate * .45)),
     maxGapFrames: Math.max(1, Math.floor(rate * .2 + 1e-6)),
-    maxStaleFrames: Math.max(1, Math.floor(rate * .2 + 1e-6)),
+    // The head is current-frame-only. Historical measured edges can fade for
+    // the whole tail duration without pretending the missing ball is here.
+    maxStaleFrames: Math.max(1, Math.round(rate * .45)),
     fps: rate,
   }
+}
+
+// World/obs describe reconstruction, not necessarily a visible ball. Never
+// promote fitted or Kalman-predicted positions into real trail anchors.
+export function ballPoint(entry) {
+  const ball = entry?.ball
+  const visual = entry?.ball_visual
+  if (['motion_component_v2', 'motion_component_v3'].includes(visual?.source) && visual.status === 'observed'
+      && Number.isFinite(visual.x) && Number.isFinite(visual.y)) {
+    // Independent image evidence may recover a frame with NO detector ball,
+    // or replace a fitted coordinate. Analytics still read the untouched ball.
+    return { ball: [visual.x,visual.y,ball?.[2] ?? null,ball?.[3] ?? null],
+      kind: 'observed', segment: visual.segment,
+      motionVerified: visual.source === 'motion_component_v3' }
+  }
+  if (!ball || !Number.isFinite(ball[0]) || !Number.isFinite(ball[1])) return null
+  if (entry.interp || ball[3] === 0) return null
+  if (visual?.status === 'observed' && Number.isFinite(visual.x) && Number.isFinite(visual.y)) {
+    return { ball: [visual.x, visual.y, ball[2], ball[3]], kind: 'observed' }
+  }
+  return { ball, kind: visual?.status === 'uncertain' || !(ball[3] > 0) ? 'uncertain' : 'observed' }
+}
+
+// A white/blurred ball may lack a colour component. A strong, moving history
+// supports a coarse trace, not a solid marker. Use only past points
+// from this rally; stationary shirt/foot blobs cannot establish this support.
+export function supportsCoarseBall(cache, entry, { fps = 30, scale = 1, minFrame = -Infinity } = {}) {
+  const points = []
+  const lookback = Math.max(2, Math.round(fps * .12))
+  for (let f = entry.f; f >= Math.max(minFrame, entry.f - lookback); f--) {
+    const e = cache.byFrame.get(f)
+    if (!e?.ball || e.interp || !(e.ball[3] >= .7)) continue
+    if (!Number.isFinite(e.ball[0]) || !Number.isFinite(e.ball[1])) continue
+    points.unshift(e)
+    if (points.length === 3) break
+  }
+  if (points.length !== 3 || points[2].f !== entry.f) return false
+  const [a,b,c] = points, first = b.f-a.f, second = c.f-b.f
+  const vx = (b.ball[0]-a.ball[0])/first, vy = (b.ball[1]-a.ball[1])/first
+  const residual = Math.hypot(c.ball[0]-b.ball[0]-vx*second, c.ball[1]-b.ball[1]-vy*second)
+  return Math.hypot(c.ball[0]-a.ball[0],c.ball[1]-a.ball[1]) >= 2*scale
+    && residual <= 12*scale*(30/fps)**2
 }
 
 // Nearest entry at or just before the current frame (pass1 is subsampled).
@@ -99,9 +159,13 @@ export function sanitizeBallTrail(
     for (let i = 0; i < chains.length; i++) {
       const last = chains[i][chains[i].length - 1]
       const df = pt.f - last.f
+      if (pt.segment != null && last.segment != null && pt.segment !== last.segment) continue
       if (df >= 1 && df <= maxGapFrames) {
         const dist = Math.hypot(pt.ball[0] - last.ball[0], pt.ball[1] - last.ball[1])
-        if (dist <= maxJumpPx && dist / df <= maxStepPx && df < bestDf) {
+        const sameImageTrack = pt.segment != null && pt.segment === last.segment
+        const stepLimit = sameImageTrack && pt.motionVerified && last.motionVerified
+          ? maxStepPx * 105 / 65 : maxStepPx
+        if ((sameImageTrack || dist <= maxJumpPx) && dist / df <= stepLimit && df < bestDf) {
           bestDf = df
           bestIdx = i
         }
@@ -112,14 +176,14 @@ export function sanitizeBallTrail(
   }
 
   const freshMulti = chains.filter(
-    (ch) => ch.length >= 2 && frame - ch[ch.length - 1].f <= maxStaleFrames,
+    (ch) => (ch.length >= 2 || ch[0].kind === 'observed') && frame - ch[ch.length - 1].f <= maxStaleFrames,
   )
   if (freshMulti.length) {
     freshMulti.sort((a, b) => (a[a.length - 1].f - b[b.length - 1].f) || (a.length - b.length))
     return freshMulti[freshMulti.length - 1]
   }
   const freshWorldSingle = chains.filter(
-    (ch) => ch.length === 1 && ch[0].hasWorld && frame - ch[0].f <= maxStaleFrames,
+    (ch) => ch.length === 1 && (ch[0].kind === 'observed' || (!ch[0].kind && ch[0].hasWorld)) && frame - ch[0].f <= maxStaleFrames,
   )
   if (freshWorldSingle.length) {
     freshWorldSingle.sort((a, b) => a[0].f - b[0].f)
@@ -145,32 +209,41 @@ function drawBallRibbon(g, trail, frame, trailFrames, maxGapFrames) {
     const width = unit * (.7 + 1.5 * Math.max(0, 1 - age))
     // A gap is a display estimate between real observations, never a new
     // measurement. Keep the turn at contacts/bounces; no spline overshoot.
-    g.setLineDash(gap > 1 ? [3 * unit, 3 * unit] : [])
+    const uncertain = gap > 1 || a.kind !== 'observed' || b.kind !== 'observed'
+    // Solid styling is independent of provenance. Keep all gap/segment gates;
+    // uncertain edges stay subdued without turning the flight into dashes.
+    g.setLineDash([])
     g.beginPath()
     g.moveTo(a.ball[0], a.ball[1])
     g.lineTo(b.ball[0], b.ball[1])
     g.lineWidth = width + 1.2 * unit
-    g.strokeStyle = `rgba(24,19,25,${.65 * opacity})`
+    g.strokeStyle = `rgba(29,24,12,${.72 * opacity})`
     g.stroke()
     g.lineWidth = width
-    g.strokeStyle = `rgba(255,112,100,${opacity * (gap > 1 ? .55 : .95)})`
+    g.strokeStyle = `rgba(255,211,77,${opacity * (uncertain ? .65 : .98)})`
     g.stroke()
   }
   const head = trail[trail.length - 1]
+  if (head.f !== frame) {
+    g.restore()
+    return
+  }
   const freshness = Math.max(.15, 1 - (frame - head.f) / (maxGapFrames + 1))
   g.setLineDash([])
   g.beginPath()
   g.arc(head.ball[0], head.ball[1], 3 * unit, 0, Math.PI * 2)
-  g.fillStyle = `rgba(255,112,100,${freshness})`
-  g.fill()
+  // Filled head means observed at this very frame. A stale/coarse position
+  // gets a hollow ring, rather than a solid ball travelling behind the image.
+  g.fillStyle = `rgba(255,211,77,${freshness})`
+  if (head.f === frame && head.kind === 'observed') g.fill()
   g.strokeStyle = `rgba(255,255,255,${freshness})`
   g.lineWidth = 1.2 * unit
   g.stroke()
   g.restore()
 }
 
-// Ball trail from recent entries — red so it contrasts with the (often yellow)
-// pickleball itself; current position gets a white outline. `events` adds the
+// Ball trail from recent entries. The user ribbon is amber with a dark border
+// and white head outline. `events` adds the
 // bounce/hit ring + label, which linger a few frames so they're visible at
 // speed — dev-tool only; the user-facing overlay shows the bare trail.
 // Connects consecutive ball positions into a smooth trajectory path so the
@@ -189,11 +262,17 @@ export function drawBall(
     const f = frame - d
     if (f < minFrame || f > maxFrame) continue
     const e = c.byFrame.get(f)
-    if (e?.ball && Number.isFinite(e.ball[0]) && Number.isFinite(e.ball[1])) {
+    const point = ribbon ? ballPoint(e) : e?.ball ? { ball: e.ball } : null
+    if (ribbon && e?.ball_visual?.status === 'uncertain'
+        && !supportsCoarseBall(c, e, { fps, minFrame, scale: (g.canvas?.width || 1920)/1920 })) continue
+    if (point && Number.isFinite(point.ball[0]) && Number.isFinite(point.ball[1])) {
       trail.push({
         d,
         f: e.f,
-        ball: e.ball,
+        ball: point.ball,
+        kind: point.kind,
+        segment: point.segment,
+        motionVerified: point.motionVerified,
         evt: e.evt,
         hasWorld: Boolean(e.world && e.world[0] != null && e.world[1] != null),
         isNow: d === 0 || (entry && e.f === entry.f),
@@ -284,12 +363,13 @@ export function drawBall(
   }
 }
 
-function drawPlayerBadge(g, x1, y1, x2, label, borderColor, scale, badgeAlpha) {
+function drawPlayerBadge(g, x1, y1, x2, label, borderColor, scale, badgeAlpha, { below = false } = {}) {
   const cw = g?.canvas?.width || 1280
   const ch = g?.canvas?.height || 720
-  const fontSize = Math.round(Math.max(18, Math.min(44, 22 * scale)))
-  const padX = Math.round(10 * scale)
-  const badgeH = Math.round(fontSize + 12 * scale)
+  const badgeScale = below ? .72 : 1
+  const fontSize = Math.round(Math.max(18, Math.min(44, 22 * scale)) * badgeScale)
+  const padX = Math.round(10 * scale * badgeScale)
+  const badgeH = Math.round(fontSize + 12 * scale * badgeScale)
 
   g.save?.()
   g.globalAlpha = badgeAlpha
@@ -300,15 +380,16 @@ function drawPlayerBadge(g, x1, y1, x2, label, borderColor, scale, badgeAlpha) {
   const centerX = (x1 + x2) / 2
   const bx = Math.round(Math.max(4, Math.min(cw - badgeW - 4, centerX - badgeW / 2)))
   const gap = Math.round(5 * scale)
-  const preferredY = Math.round(y1 - badgeH - gap)
-  const by = preferredY >= 4 ? preferredY : Math.round(Math.min(ch - badgeH - 4, Math.max(4, y1 + 4)))
+  const preferredY = Math.round(below ? y1 + gap : y1 - badgeH - gap)
+  const by = below ? Math.round(Math.max(4, Math.min(ch - badgeH - 4, preferredY)))
+    : preferredY >= 4 ? preferredY : Math.round(Math.min(ch - badgeH - 4, Math.max(4, y1 + 4)))
 
   g.fillStyle = 'rgba(10, 14, 22, 0.94)'
   g.strokeStyle = borderColor
   g.lineWidth = Math.max(2.5, Math.round(2.5 * scale))
   if (typeof g.roundRect === 'function') {
     g.beginPath()
-    g.roundRect(bx, by, badgeW, badgeH, Math.round(7 * scale))
+    g.roundRect(bx, by, badgeW, badgeH, below ? badgeH / 2 : Math.round(7 * scale))
     g.fill()
     g.stroke()
   } else if (typeof g.fillRect === 'function') {
@@ -320,6 +401,49 @@ function drawPlayerBadge(g, x1, y1, x2, label, borderColor, scale, badgeAlpha) {
   g.textBaseline = 'middle'
   g.fillText(label, Math.round(bx + badgeW / 2), Math.round(by + badgeH / 2 + 0.5))
   g.restore?.()
+}
+
+// Display geometry only: use both measured ankles, otherwise the box's foot.
+// Visual/predicted boxes never inherit the old pose of their source frame.
+function drawPlayerFootRing(g, p, pid, unknown, scale, alpha, showUnknownLabels) {
+  if (!p.box?.every(Number.isFinite) || p.box.length !== 4) return
+  const [x1, y1, x2, y2] = p.box
+  const width = x2 - x1, height = y2 - y1
+  if (width <= 0 || height <= 0) return
+  let cx = (x1 + x2) / 2, cy = y2
+  const estimated = ['predicted', 'visual_track'].includes(p.display_source)
+  const ankle = (i) => {
+    const xy = p.kp?.[i]
+    return xy?.length >= 2 && xy.every(Number.isFinite) && xy[0] > 1 && xy[1] > 1
+      && (!p.kp_conf || (p.kp_conf[i] ?? 0) >= .35)
+      && xy[0] >= x1 - width * .15 && xy[0] <= x2 + width * .15
+      && xy[1] >= y1 + height * .6 && xy[1] <= y2 + height * .1
+  }
+  if (!estimated && ankle(15) && ankle(16)) {
+    cx = (p.kp[15][0] + p.kp[16][0]) / 2
+    cy = Math.max(p.kp[15][1], p.kp[16][1])
+  }
+  const identified = !unknown && Number.isInteger(pid) && pid >= 1 && pid <= 4
+  const color = identified ? '#65def5' : 'rgba(180,185,195,0.95)'
+  const rx = Math.max(10 * scale, Math.min(width * .62, height * .32))
+  const ry = rx * .32
+  g.save()
+  g.globalAlpha = alpha
+  g.setLineDash?.(estimated ? [7, 5] : [])
+  g.strokeStyle = color
+  g.fillStyle = identified ? 'rgba(101,222,245,0.08)' : 'rgba(180,185,195,0.06)'
+  g.lineWidth = Math.max(2, 2.2 * scale)
+  g.beginPath()
+  g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2)
+  g.fill()
+  g.stroke()
+  g.setLineDash?.([])
+  if (identified || showUnknownLabels) {
+    const perspective = Math.max(.75, Math.min(1, height / 230))
+    drawPlayerBadge(g, cx - rx, cy + ry, cx + rx, identified ? `P${pid}` : 'P?',
+      color, scale * perspective, alpha, { below: true })
+  }
+  g.restore()
 }
 
 // Players: pass2 has them every frame; pass1 only at sparse spot-checks, so
@@ -334,6 +458,16 @@ const boxOverlap = (a, b) => {
 // Display-only predictions never enter overlay data, contacts or coaching.
 export function displayPlayers(c, frame, entry, { minFrame = -Infinity, maxPredictionFrames = 0 } = {}) {
   const observed = [...(entry?.players || []), ...(entry?.unidentified_players || [])]
+  // Image-based tracker boxes are display estimates, separate from measured
+  // pose/identity data. Never replay them on a different source frame.
+  for (const p of entry?.visual_players || []) {
+    if (p.display_source !== 'visual_track' || p.tracked_frame !== frame
+        || p.tracked_frame < minFrame || p.anchor_frame > frame || frame > p.expires_frame
+        || !Number.isFinite(p.expires_frame) || !p.box?.every(Number.isFinite)) continue
+    const id = p.num ?? p.id
+    if (observed.some((q) => (q.num ?? q.id) === id || boxOverlap(q.box, p.box) > .05)) continue
+    observed.push({ ...p, kp: null, kp_conf: null })
+  }
   const present = new Set(observed.filter((p) => !p.id_ambiguous && !p.reason).map((p) => p.num ?? p.id))
   const candidates = new Map()
   for (let d = 1; d <= maxPredictionFrames && frame - d >= minFrame; d++) {
@@ -362,7 +496,8 @@ export function displayPlayers(c, frame, entry, { minFrame = -Infinity, maxPredi
   return [...observed, ...predicted]
 }
 
-export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame = -Infinity, showUnknownLabels = true, maxPredictionFrames = 0 } = {}) {
+export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame = -Infinity, maxFrame = Infinity, showUnknownLabels = true, maxPredictionFrames = 0, markerStyle = 'skeleton' } = {}) {
+  if (frame < minFrame || frame > maxFrame) return
   let pentry = entry
   let stale = false
   if (!pentry?.players && !pentry?.unidentified_players) {
@@ -385,7 +520,6 @@ export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame =
   const players = displayPlayers(c, frame, current, { minFrame, maxPredictionFrames })
   const isDoubles = players.some((q) => (q.num ?? q.id ?? 0) >= 3)
   for (const p of players) {
-    const [x1, y1, x2, y2] = p.box
     const pid = p.num ?? p.id
     const isTeam1 = p.tg != null
       ? p.tg === 0
@@ -394,8 +528,15 @@ export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame =
     const color = unknown ? 'rgba(180,185,195,0.95)' : (isTeam1 ? 'rgba(88,166,255,0.95)' : 'rgba(255,146,72,0.95)')
     const label = unknown ? 'P?' : (p.num != null ? `P${p.num}` : (p.id != null ? `#${p.id}` : 'P?'))
 
-    const predicted = p.display_source === 'predicted'
-    g.globalAlpha = predicted ? .5 : baseAlpha
+    const visualTrack = p.display_source === 'visual_track'
+    const predicted = p.display_source === 'predicted' || visualTrack
+    if (markerStyle === 'foot-ring') {
+      drawPlayerFootRing(g, p, pid, unknown, scale,
+        visualTrack ? .9 : predicted ? .5 : baseAlpha, showUnknownLabels)
+      continue
+    }
+    const [x1, y1, x2, y2] = p.box
+    g.globalAlpha = visualTrack ? .9 : (predicted ? .5 : baseAlpha)
     g.setLineDash?.(predicted ? [7, 5] : [])
     g.strokeStyle = color
     g.lineWidth = boxW
@@ -404,6 +545,7 @@ export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame =
     // Pose skeleton (YOLO11-pose keypoints; [0,0] = joint not detected)
     if (!predicted && p.kp?.length >= 17) {
       const ok = (i) => p.kp[i][0] > 1 && p.kp[i][1] > 1
+        && (!p.kp_conf || (p.kp_conf[i] ?? 0) >= .35)
       g.strokeStyle = color
       g.fillStyle = color
       g.lineWidth = lineW
@@ -425,7 +567,7 @@ export function drawPlayers(g, c, frame, entry, { staleLookback = 90, minFrame =
     }
 
     if (!unknown || showUnknownLabels) {
-      drawPlayerBadge(g, x1, y1, x2, label, color, scale, predicted ? .6 : badgeAlpha)
+      drawPlayerBadge(g, x1, y1, x2, label, color, scale, visualTrack ? 1 : (predicted ? .6 : badgeAlpha))
     }
   }
   g.globalAlpha = 1.0

@@ -246,11 +246,17 @@ def _confirmed_net_crossings(sub: list[dict], fps: float) -> tuple[list[int], bo
     return crossings, near_larger_by
 
 
+def _terminal_rejected(event: dict) -> bool:
+    evidence = event.get('terminal_evidence')
+    return isinstance(evidence, dict) and evidence.get('version') == 1 and evidence.get('valid') is False
+
+
 def find_rally_dead_frame(
     entries: list[dict],
     start_frame: int,
     end_frame: int,
     fps: float = 30.0,
+    *, explicit_only: bool = False,
 ) -> int | None:
     """Return the frame when a rally visibly fails (double bounce, out bounce, dead roll, or exit)."""
     safe_fps = float(fps) if fps and fps > 0 else 30.0
@@ -268,7 +274,8 @@ def find_rally_dead_frame(
         cutoff = f + int(round(0.15 * safe_fps))
         return sum(1 for cf in cross_frames if cf > cutoff)
 
-    evts = [(int(e["f"]), e["evt"]) for e in sub if isinstance(e.get("evt"), dict)]
+    evts = [(int(e["f"]), e["evt"]) for e in sub if isinstance(e.get("evt"), dict)
+            and not _terminal_rejected(e['evt'])]
     fault_cands: list[int] = []
     heuristic_cands: list[int] = []
 
@@ -426,7 +433,7 @@ def find_rally_dead_frame(
 
     min_dead_f = start_frame + int(round(MIN_DEAD_AFTER_START_S * safe_fps))
     fault_cands = [f for f in fault_cands if f >= min_dead_f]
-    heuristic_cands = [f for f in heuristic_cands if f >= min_dead_f]
+    heuristic_cands = [] if explicit_only else [f for f in heuristic_cands if f >= min_dead_f]
     if not fault_cands and not heuristic_cands:
         return None
     if fault_cands and heuristic_cands:
@@ -451,11 +458,15 @@ def _has_explicit_dead_ball_event(entries: list[dict], frame: int,
         key=lambda item: item[0],
     )
     for f, event in events:
+        if _terminal_rejected(event):
+            continue
         if f == frame and event.get("kind") == "bounce" and event.get("in") is False:
             return True
 
     last_bounce: tuple[int, str | None] | None = None
     for f, event in events:
+        if _terminal_rejected(event):
+            continue
         kind, side = event.get("kind"), event.get("side")
         if kind == "hit":
             last_bounce = None
@@ -564,7 +575,8 @@ def trim_active_play_spans_with_ball_end(
     dead_tail = int(round(DEAD_PLAY_TAIL_S * safe_fps))
     with_ball_end: list[tuple[int, int, int]] = []
     for span_idx, (a, b) in enumerate(merged):
-        dead_f = find_rally_dead_frame(entries, a, b, safe_fps)
+        explicit_only = any(_terminal_rejected(e.get('evt') or {}) for e in entries)
+        dead_f = find_rally_dead_frame(entries, a, b, safe_fps, explicit_only=explicit_only)
         if (dead_f is not None
                 and not _has_explicit_dead_ball_event(entries, dead_f, a, b, safe_fps)):
             # Motion/rolling/exit heuristics are useful diagnostics, but can
@@ -585,9 +597,28 @@ def trim_active_play_spans_with_ball_end(
             span_end = end_frame if span_idx == len(merged) - 1 else b
         span_end = max(a + 1, span_end)
         ball_end = max(a, min(ball_end, span_end))
+        if ball_end < span_end:
+            from .flight_bounds import observed_flight_end
+            terminal = find_rally_dead_frame(entries, a, span_end, safe_fps, explicit_only=True)
+            if terminal is not None and not _has_explicit_dead_ball_event(entries, terminal, a, span_end, safe_fps):
+                terminal = None
+            ball_end = observed_flight_end(entries, a, span_end, ball_end, safe_fps, terminal=terminal)
         if is_supported_rally_span(entries, a, span_end, safe_fps, mean_p_live):
             with_ball_end.append((a, span_end, ball_end))
     return with_ball_end
+
+
+def player_end_frame(entries: list[dict], start: int, end: int, fps: float) -> int:
+    """Hide people at a confirmed point end, never at a ball tracking dropout.
+
+    Unlike ball_end, a last observed in-court ball cannot cut this interval.
+    Without a confirmed terminal event the accepted rally boundary remains.
+    """
+    explicit_only = any(_terminal_rejected(e.get('evt') or {}) for e in entries)
+    dead = find_rally_dead_frame(entries, start, end, fps, explicit_only=explicit_only)
+    if dead is not None and _has_explicit_dead_ball_event(entries, dead, start, end, fps):
+        return max(start, min(end, dead))
+    return end
 
 
 def trim_active_play_spans(

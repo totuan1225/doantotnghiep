@@ -20,8 +20,8 @@ function formatDateVi(ts) {
 }
 
 function statusChipInfo(status) {
-  if (status === 'ready') return { label: 'ĐÃ PHÂN TÍCH', cls: 'is-primary' }
-  if (status === 'needs-identity') return { label: 'CHỜ BƯỚC P1–P4', cls: 'is-cyan' }
+  if (status === 'ready') return { label: 'ĐÃ XỬ LÝ', cls: 'is-primary' }
+  if (status === 'needs-start' || status === 'needs-identity') return { label: 'TIẾP TỤC TỰ ĐỘNG', cls: 'is-cyan' }
   if (status === 'needs-review') return { label: 'CHỜ TRACKING', cls: 'is-cyan' }
   return { label: 'ĐANG XỬ LÝ', cls: 'is-orange' }
 }

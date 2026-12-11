@@ -257,3 +257,287 @@ def test_ankle_projection_noise_cannot_break_a_stable_body_link(monkeypatch):
     tracker.new_window()
     tracker.assign(_reference_image(),obs,100)
     assert obs[0].number is None, 'pixel continuity must not leak through a window gap'
+
+
+def _score_scene(monkeypatch, scores):
+    from .. import confirmed_identity as module
+    tracker=_tracker()
+    for p in tracker.people:p.features=p.player_id
+    monkeypatch.setattr(module,'_features',lambda image,box,keypoints=None:box[0])
+    monkeypatch.setattr(module,'_appearance_distance',lambda descriptor,reference:scores[descriptor].get(reference,1.))
+    return tracker
+
+
+def test_team_assignment_resolves_p4_local_colour_tie_and_rejects_pedestrian(monkeypatch):
+    scores={100.:{3:.39,4:.59},145.:{3:.41,4:.36},180.:{3:.61,4:.56}}
+    tracker=_score_scene(monkeypatch,scores)
+    obs=[_obs(BOXES[3],3,(1.,1.),'far'),_obs(BOXES[4],4,(4.,2.),'far'),
+         _obs((180.,10.,198.,50.),20,(6.,-1.),'far')]
+    _settle(tracker,_reference_image(),obs,100)
+    assert [o.number for o in obs]==[3,4,None]
+    assert obs[2].participant is False
+    assert not tracker.is_candidate(obs[2],103)
+    # The same clearly tracked P4 may run outside the initial court region.
+    for f in range(103,130):
+        obs[1].court_xy=(4.+(f-102)*.1,2.)
+        tracker.assign(_reference_image(),obs[:2],f)
+        assert obs[1].number==4
+
+
+def test_joint_assignment_cannot_force_ids_on_a_truly_ambiguous_team(monkeypatch):
+    tracker=_score_scene(monkeypatch,{100.:{3:.4,4:.41},145.:{3:.4,4:.41}})
+    obs=[_obs(BOXES[3],3,(1.,1.),'far'),_obs(BOXES[4],4,(4.,2.),'far')]
+    _settle(tracker,_reference_image(),obs,100)
+    assert all(o.number is None for o in obs)
+
+
+def test_new_person_with_reused_track_cannot_teleport_into_visible_roster(monkeypatch):
+    tracker=_score_scene(monkeypatch,{100.:{3:.1,4:.7},145.:{3:.7,4:.1},180.:{3:.1,4:.7}})
+    obs=[_obs(BOXES[3],3,(1.,1.),'far'),_obs(BOXES[4],4,(4.,2.),'far')]
+    _settle(tracker,_reference_image(),obs,100)
+    stranger=_obs((180.,10.,198.,50.),3,(6.,-1.),'far')
+    tracker.assign(_reference_image(),[stranger],103)
+    assert stranger.number is None and stranger.participant is False
+
+
+def test_cutoff_alone_cannot_turn_an_appearance_tie_into_an_identity(monkeypatch):
+    tracker=_score_scene(monkeypatch,{100.:{3:.59,4:.61}})
+    obs=[_obs(BOXES[3],3,(1.,1.),'far')]
+    _settle(tracker,_reference_image(),obs,100)
+    assert obs[0].number is None
+
+
+def test_unconfirmed_detector_id_does_not_break_a_measured_body_link():
+    tracker=_tracker()
+    obs=[_obs(BOXES[p],p,team='far') for p in (3,4)]
+    tracker.assign(_reference_image(),obs,0)
+    for f in range(1,8):
+        obs[1].track_id=-f
+        tracker.assign(_reference_image(),obs,f)
+        assert obs[1].number==4
+    tracker.new_window()
+    tracker.assign(_reference_image(),obs,100)
+    assert obs[1].number is None
+
+
+def test_horizontal_pose_torso_keeps_a_real_appearance_descriptor():
+    from ..identity import _torso_crop
+    image=_reference_image()
+    kp=[[20,50] for _ in range(17)]
+    kp[6]=[35,50];kp[12]=[35,51]
+    patch=_torso_crop(image,BOXES[1],kp)
+    assert patch is not None and patch.shape[0]>=4
+
+
+def test_noisy_foot_near_net_cannot_move_a_continuous_athlete_to_opponents():
+    from ..court import NET_Y
+    tracker=_tracker()
+    obs=[_obs(BOXES[3],3,(1.,2.),'far'),_obs(BOXES[4],4,(3.,NET_Y-.1),'far')]
+    tracker.assign(_reference_image(),obs,0)
+    obs[1].court_xy=(3.,NET_Y+.1);obs[1].team='near'
+    assert tracker.is_candidate(obs[1],1)
+    tracker.assign(_reference_image(),obs,1)
+    assert obs[1].number==4 and obs[1].team=='far'
+    assert obs[1].court_xy==(3.,NET_Y+.1), 'preserve the measured coordinates'
+
+
+def test_strong_measured_reacquisition_bridges_short_detector_gap_but_expires():
+    tracker=_tracker()
+    obs=[_obs(BOXES[p],p,team='far') for p in (3,4)]
+    tracker.assign(_reference_image(),obs,0)
+    obs[1].track_id=-9
+    tracker.assign(_reference_image(),obs,10)
+    assert obs[1].number==4
+    tracker.assign(_reference_image(),obs,30)
+    assert obs[1].number==4
+    tracker.assign(_reference_image(),obs,60)
+    assert obs[1].number is None
+
+
+def _weak_end_switch_scene(monkeypatch, matrix=None):
+    from types import SimpleNamespace
+    from .. import confirmed_identity as module
+    tracker = _tracker()
+    # One distinctive kit and three similar kits: averaging the complete
+    # roster dilutes a real end switch below the original strong margin.
+    matrix = matrix or [
+        [.655, .512, .533, .534], [.537, .430, .406, .348],
+        [.428, .593, .520, .620], [.551, .373, .335, .433],
+    ]
+    profiles = {id(p.features): i for i, p in enumerate(tracker.people)}
+    monkeypatch.setattr(module, '_appearance_distance', lambda descriptor, profile: matrix[descriptor][profiles[id(profile)]])
+    monkeypatch.setattr(module, '_legacy_distance', lambda descriptor, profile: matrix[descriptor][profiles[id(profile)]])
+    observations = [SimpleNamespace(team=side) for side in ('near', 'near', 'far', 'far')]
+    return tracker, observations, list(range(4))
+
+
+def test_distinctive_reference_witness_confirms_end_switch_with_similar_kits(monkeypatch):
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch)
+    references = [p.features for p in tracker.people]
+    for f in range(100, 107):
+        assert tracker._check_orientation(observations, descriptors, f) is False
+        assert tracker._near_group == 0
+    assert tracker._check_orientation(observations, descriptors, 107) is True
+    assert tracker._near_group == 1
+    tracker.new_window()
+    assert tracker._near_group == 1
+    assert all(p.features is reference for p, reference in zip(tracker.people, references))
+    # The same physical roster can switch back without changing any IDs.
+    for o in observations:
+        o.team = 'far' if o.team == 'near' else 'near'
+    for f in range(200, 208):
+        tracker._check_orientation(observations, descriptors, f)
+    assert tracker._near_group == 0
+    assert [p.player_id for p in tracker.people] == [1, 2, 3, 4]
+
+
+def test_positive_team_margin_without_a_unique_witness_cannot_flip_ends(monkeypatch):
+    matrix = [[.48,.45,.41,.43], [.48,.43,.42,.40], [.40,.43,.47,.45], [.43,.40,.45,.47]]
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch, matrix)
+    for f in range(100, 130):
+        assert tracker._check_orientation(observations, descriptors, f) is True
+    assert tracker._near_group == 0
+
+
+def test_conflicting_reference_witnesses_cannot_confirm_a_weak_switch(monkeypatch):
+    matrix = [[.60,.20,.31,.40], [.60,.40,.36,.35], [.10,.60,.40,.40], [.60,.36,.35,.50]]
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch, matrix)
+    for f in range(100, 130):
+        tracker._check_orientation(observations, descriptors, f)
+    assert tracker._near_group == 0
+
+
+def test_incomplete_team_resets_the_weak_orientation_probe(monkeypatch):
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch)
+    for f in range(100, 107):
+        tracker._check_orientation(observations, descriptors, f)
+    tracker._check_orientation(observations[:3], descriptors[:3], 107)
+    for f in range(108, 115):
+        tracker._check_orientation(observations, descriptors, f)
+        assert tracker._near_group == 0
+    tracker._check_orientation(observations, descriptors, 115)
+    assert tracker._near_group == 1
+
+
+def test_weak_switch_observation_streak_scales_with_fps(monkeypatch):
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch)
+    tracker.fps = 60
+    for f in range(100, 114):
+        tracker._check_orientation(observations, descriptors, f)
+        assert tracker._near_group == 0
+    tracker._check_orientation(observations, descriptors, 114)
+    assert tracker._near_group == 1
+
+
+
+def test_strong_mean_margin_cannot_override_a_conflicting_reference(monkeypatch):
+    matrix = [[.70,.70,.10,.70], [.70,.70,.70,.10], [.40,.70,.10,.70], [.70,.10,.70,.70]]
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch, matrix)
+    # Three of four appearance costs favour the other end; the remaining
+    # distinctive reference still says that its physical team did not move.
+    for f in range(100, 130):
+        assert tracker._check_orientation(observations, descriptors, f) is True
+    assert tracker._near_group == 0
+
+
+def test_strong_unanimous_reference_switch_still_confirms_in_three_frames(monkeypatch):
+    matrix = [[.70,.70,.10,.70], [.70,.70,.70,.10], [.10,.70,.70,.70], [.70,.10,.70,.70]]
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch, matrix)
+    for f in (100,101):
+        assert tracker._check_orientation(observations, descriptors, f) is False
+    assert tracker._check_orientation(observations, descriptors, 102) is True
+    assert tracker._near_group == 1
+
+
+def test_recent_reference_witness_blocks_a_brief_reverse_until_source_time_expires(monkeypatch):
+    matrix = [[.70,.70,.10,.70], [.70,.70,.70,.10], [.40,.70,.10,.70], [.70,.10,.70,.70]]
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch, matrix)
+    tracker._check_orientation(observations, descriptors, 100)
+    # The clear current-end witness disappears from this pose, while three
+    # similar kits make a strong, misleading opposite-end mean.
+    matrix[2] = [.10,.70,.70,.70]
+    for f in range(101, 116):
+        assert tracker._check_orientation(observations, descriptors, f) is False
+        assert tracker._near_group == 0
+    # A sustained actual switch remains possible after the evidence expires.
+    for f in (116,117):
+        assert tracker._check_orientation(observations, descriptors, f) is False
+    assert tracker._check_orientation(observations, descriptors, 118) is True
+    assert tracker._near_group == 1
+
+
+def test_new_window_discards_orientation_witness_but_preserves_physical_roster(monkeypatch):
+    matrix = [[.70,.70,.10,.70], [.70,.70,.70,.10], [.40,.70,.10,.70], [.70,.10,.70,.70]]
+    tracker, observations, descriptors = _weak_end_switch_scene(monkeypatch, matrix)
+    tracker._check_orientation(observations, descriptors, 100)
+    tracker.new_window()
+    matrix[2] = [.10,.70,.70,.70]
+    for f in (101,102,103):
+        tracker._check_orientation(observations, descriptors, f)
+    assert tracker._near_group == 1
+    assert [p.player_id for p in tracker.people] == [1,2,3,4]
+
+
+def test_white_shirt_teammates_keep_identity_from_shoes_when_positions_change():
+    from ..confirmed_identity import _features, _appearance_distance
+    # Same central shirt and shorts, with opposite shoe luminance and a side
+    # panel that the central torso patch cannot see.
+    image=np.full((180,240,3),(155,95,55),dtype=np.uint8)
+    boxes=[(20.,10.,85.,170.),(145.,10.,210.,170.)]
+    def paint(frame,box,dark):
+        x,y,x2,y2=map(int,box)
+        frame[y:y2,x:x2]=(155,95,55)
+        frame[y+20:y+85,x+8:x2-8]=(225,225,225)
+        frame[y+85:y+125,x+12:x2-12]=(25,25,25)
+        frame[y2-22:y2,x+12:x2-12]=(25,25,25) if dark else (235,235,235)
+        if dark:frame[y+23:y+83,x2-18:x2-8]=(20,25,210)
+    paint(image,boxes[0],False);paint(image,boxes[1],True)
+    profiles=[_features(image,box) for box in boxes]
+    moved=image.copy();paint(moved,boxes[0],True);paint(moved,boxes[1],False)
+    descriptors=[_features(moved,box) for box in boxes]
+    assert _appearance_distance(descriptors[0],profiles[1])+.08<_appearance_distance(descriptors[0],profiles[0])
+    assert _appearance_distance(descriptors[1],profiles[0])+.08<_appearance_distance(descriptors[1],profiles[1])
+    # Independent kit evidence must not modify the team-orientation cues.
+    assert all(len(p)==4 for p in profiles)
+
+
+def test_cropped_or_missing_ankles_cannot_supply_a_shoe_descriptor():
+    from ..confirmed_identity import _features
+    frame=np.full((100,100,3),200,dtype=np.uint8)
+    assert _features(frame,(10.,10.,60.,120.))[3] is None
+    assert _features(frame,(10.,10.,60.,90.),[[0.,0.] for _ in range(17)])[3] is None
+
+
+def test_extended_features_read_legacy_two_region_descriptors():
+    from ..confirmed_identity import _features, _appearance_distance
+    descriptor=_features(_reference_image(),BOXES[1])
+    assert _appearance_distance(descriptor,descriptor[:2])==0.
+
+
+def test_prepared_roster_and_assign_count_each_source_frame_only_once():
+    tracker=_tracker()
+    swapped={1:BOXES[3],2:BOXES[4],3:BOXES[1],4:BOXES[2]}
+    frame=_frame_with(swapped)
+    observations=[_obs(swapped[p],p+10,team='far' if p<3 else 'near') for p in (1,2,3,4)]
+    for f in (100,101):
+        assert tracker.observe_orientation(frame,observations,f) is False
+        assert tracker.observe_orientation(frame,observations,f) is False
+        tracker.assign(frame,observations,f)
+        assert tracker._near_group==0
+        assert all(o.number is None for o in observations)
+        assert all(o.participant is True for o in observations)
+    assert tracker.observe_orientation(frame,observations,102) is True
+    for f in (102,103,104):tracker.assign(frame,observations,f)
+    assert tracker._near_group==1
+    assert [o.number for o in observations]==[1,2,3,4]
+
+
+def test_partial_primary_roster_leaves_roi_enriched_orientation_streak_intact():
+    tracker=_tracker()
+    swapped={1:BOXES[3],2:BOXES[4],3:BOXES[1],4:BOXES[2]}
+    frame=_frame_with(swapped)
+    observations=[_obs(swapped[p],p+10,team='far' if p<3 else 'near') for p in (1,2,3,4)]
+    for f in (100,101,102):
+        assert tracker.observe_orientation(frame,observations[:3],f) is None
+        tracker.assign(frame,observations,f)
+    assert tracker._near_group==1

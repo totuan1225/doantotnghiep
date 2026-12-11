@@ -1,5 +1,17 @@
 # PickleIQ End-User Frontend Instructions
 
+## Statistics quality (2026-12-10, X.72)
+
+Processing completion does not certify metric accuracy. Use `metric_quality`
+from the public summary and [METRIC_QUALITY.md](METRIC_QUALITY.md). Preserve
+unknown/null and real zero separately, including cached/legacy responses.
+Do not turn wrist peaks/net crossings into total shots, inferred rally tallies
+into match scores, or tactical proxies into a /100 skill grade. Label supported
+rally wins with the determined/total coverage. Distances require calibration
+and measured-pose coverage, and are explicitly estimates. Export2.1 carries the
+same quality and separate unverified contact candidates. Source observations
+must remain available; do not invent missing values to fill a card.
+
 ## Project purpose
 
 Build the customer-facing frontend for PickleIQ, a pickleball video-analysis application.
@@ -136,3 +148,17 @@ For each task:
    * implementation decisions
    * commands run
    * any unresolved backend or asset dependencies
+
+## Player tracking presentation
+
+Consumer `VideoPreview` uses `drawPlayers` with `markerStyle: 'foot-ring'`: a cyan floor ellipse and a `P1`–`P4` pill below it. The marker uses both credible ankle points when available and the box foot otherwise. Visual tracking and short predictions keep their existing bounds and estimated appearance; uncertain identities receive no numbered badge in the consumer view.
+
+The shared renderer defaults to boxes and skeletons for the internal `VideoPlayer`. Presentation changes must preserve the stored pose, physical player IDs, rally frame limits, and analysis metrics. Canvas coordinates remain in source-video pixels; `layoutCanvas` handles resizing and fullscreen letterboxing.
+
+## Rally selection and timestamp feedback
+
+The normal analysis workspace combines current source time, active rally, rally cards and timestamp feedback in `RallySelector`. It has no separate segmented scrubber. Each card has separate controls to select the rally and expand its actual feedback count. Feedback rows show source timestamp, physical `P1`–`P4`, text and a play action using the existing feedback seek helper. Preserve its one-second lead-in and rally-only clamping.
+
+Group only the report entries already filtered against reviewed exclusions. Keep unmatched entries accessible under “Nhận xét ngoài pha”. Prioritize explicit player ID over display label; show a team only when the source explicitly names its members. Missing attribution stays “Chưa xác định VĐV”; never infer it from near/far or tile position. Do not duplicate timestamp feedback in the right column, which retains AI settings, regeneration and coach notes.
+
+Hide the compact selector’s horizontal scrollbar while preserving arrows, keyboard access and “Tất cả pha”. The shared `RallyPicker` keeps its original button behavior when no feedback props are supplied. Fullscreen retains its existing native seek control and rally tray; the internal `/testing` workflow remains unchanged.

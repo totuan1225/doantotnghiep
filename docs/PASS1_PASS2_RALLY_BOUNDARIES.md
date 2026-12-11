@@ -36,11 +36,11 @@
   original spec). This is what decides **keep / start-later / end-sooner** for
   each Pass 1 window. It runs after Pass 2 via
   `pipeline._refine_after_pass2` → `refine.run_refine_json`.
-  - **STATUS: JSON-only / advisory.** It writes `data/refine/<video_id>.json`
-    (plus a `.segments.jsonl` confidence log), **NOT** `rally_labels`. So its
-    keep/trim decisions are currently a **shadow computation** — Pass 1 windows
-    remain the boundaries actually used/shown until the refiner is validated and
-    promoted. (Eval-first; see the ball-GT / model-gap note in project memory.)
+  - **STATUS: JSON artifact consumed by playback/readiness.** It writes
+    `data/refine/<video_id>.json` and a `.segments.jsonl` confidence log, never
+    `rally_labels`. `/refined`, readiness and heatmap trim accepted records with
+    shared active-play and reviewed-span helpers. Explicit manual ranges and
+    matching source reviews retain their authority (see X.25, X.61–X.70).
 
 Everything in §2 ("Pass 2 decisions") refers to the **refine module**.
 
@@ -138,8 +138,12 @@ Stage C (`refine/postprocess.py`) turns P(live) into segments:
 - **Hysteresis:** enter `enter_thresh=0.7`, exit `exit_thresh=0.25`.
 - **Trailing live-ratio filter:** a timestep is in-rally only if `≥ live_ratio=0.7`
   of the last `ratio_window_s=2.0 s` were live.
-- **Merge** segments with gaps `≤ merge_gap_s=2.0 s`.
-- **Drop** segments shorter than `min_rally_s=3.0 s (raised from 2.5 s, 2026-07-14)`.
+- **Positive possession barriers:** measured `phase_hint` held-ball intervals
+  force DEAD before/after the ratio filter and prohibit merging across them.
+  Missing ball samples are never barriers.
+- **Merge** other segments with gaps `≤ merge_gap_s=2.0 s`.
+- **Early noise drop:** `min_rally_s_early` (default 1.25 s); the final duration
+  gate is `min_rally_s=3.0 s` after serve anchoring and trimming.
 
 Then per segment, accept gates — ANY failure ⇒ record `verdict="rejected"` with
 a reason:
@@ -199,7 +203,11 @@ surviving segment) — this un-does Pass 1's under-segmentation/merging.
 **Serve gate score** (`refine/serve_gate.py :: score_serve`) = weighted mean of
 five components, weights `{pre_serve 0.25, contact 0.35, flight 0.15,
 landing 0.10, rally_evidence 0.15}`:
-- **pre_serve:** serve formation held ≥ `formation_hold_s=0.8 s` near seg start.
+- **pre_serve:** formation held ≥ `formation_hold_s=0.8 s`, localized to the
+  `serve_candidate_context_s=1.0 s` immediately preceding each contact. A distant
+  formation cannot compensate for a weak toss/feeding contact. The no-contact
+  fallback retains its existing formation context. Both direct and ballistic
+  candidates inside confirmed held-ball intervals are excluded.
 - **contact:** ball appears/accelerates (`≥ serve_contact_speed_mps=4.0`) within
   `serve_contact_near_m=2.0 m` of a stationary at/behind-baseline player. Also
   the start anchor.
@@ -216,7 +224,7 @@ landing 0.10, rally_evidence 0.15}`:
 anchor = gate.contact_t                         # detected serve contact, if found
        else min(t_start, first_crossing − 0.9)  # back off a crossing by serve-flight time
        else t_start                             # Stage C rising edge
-refined_start = max(span_lo, anchor − pre_roll_s=0.5)
+refined_start = max(span_lo, min(t_start, anchor − pre_roll_s=0.5))
 ```
 Because Pass 1 padded the start back by `p1_pad_s`, anchoring to the actual serve
 contact (−0.5 s pre-roll) almost always **pulls the start later**, onto the serve.
@@ -228,9 +236,37 @@ event** inside `[start, seg_end]` — the `max` time among:
   (`speed ≥ end_event_speed_mps=3.0`).
 - If none exist, keeps the falling edge.
 
-Then `refined_end = min(span_hi, event_t + post_roll_s=1.0)`. Since Pass 1's end
-already sits near `last_cross + p1_end_settle_s`, this typically trims a little
-more to the genuine last ball event + 1 s (or holds when they agree).
+If the event precedes the live falling edge by more than
+`end_snap_max_backtrack_s=1.5`, keep the falling edge: missing tracking does not
+prove a terminal. Then apply `post_roll_s=1.0` and clamp to loaded coverage.
+
+X.70 adds a separate positive terminal: a measured near-side approach hits below
+the image net tape and falls back to its floor, with no opposing racket nearby
+or subsequent observed return. Tape/mesh must agree in at least two source
+images; absent/ambiguous geometry disables this cue. Only measured centres
+(`ball_visual.status=observed` or raw observed confidence ≥.65), never fitted
+samples, can establish it. End becomes terminal + `phase_terminal_tail_s=.35`;
+ball/player overlays stop at the terminal. This is a conservative near-side cue,
+not a rule that every touch of the net ends a point.
+
+Confirmed held-ball intervals clamp neighboring ends/starts; post-roll cannot
+enter possession. Adjacent overlapping records borrowing the same serve within
+.2 s are deduplicated only when the earlier raw fragment ends at/before that
+serve and has zero independent crossings, while the later fragment has them.
+
+New artifacts carry `diagnostics.phase_policy_version=2`, `phase_anchor_start_frame`
+and optional `phase_terminal` provenance. `adjust_record_spans` may restore up to
+2 s of the recorded serve pre-roll lost to court-plane trimming, and clamps
+terminal overlays consistently in API/readiness/heatmap. Legacy cached artifacts
+retain their ranges; manual/source reviews apply afterward. No video IDs, rally
+ordinals or clip-specific timestamps participate in these policies.
+
+`cv/phase_hints.HandBallState` examines small yellow/green image components around
+observed wrists at the baseline. A component must stay attached to a moving hand
+for ≥.45 s with ≥.33×fps samples in .67 s; static background, oversized/ambiguous
+components and freely flying balls are rejected. This additive semantic evidence
+never replaces raw ball/world/visual/pose. Occlusion, other ball colours and camera
+motion can leave a cue unknown; uncertain intervals remain conservative.
 
 ### 2.4b Config override + keep/drop grading loop (2026-07-10)
 - **Runtime override.** `serve_gate_min` / `mean_p_live_min` (and any
@@ -310,6 +346,9 @@ currently JSON-only, not yet promoted to `rally_labels`.
 ---
 
 ## Key files & symbols
+- `backend/app/rallyanalysis/metric_evidence.py` — public statistics use the same
+  reviewed ball cutoffs and full processed context; never infer an outcome from
+  a last position. See `METRIC_QUALITY.md`; this consumer does not rewrite spans.
 - `backend/app/cv/pass1.py` — `run_pass1`, `close_rally`, `_match_fast`, `_court_mask`
 - `backend/app/cv/pass2.py` — Pass 2 detection/overlay (no boundaries)
 - `backend/app/refine/refine.py` — `refine_window` (incl. the `no_tracking_data`
@@ -317,6 +356,10 @@ currently JSON-only, not yet promoted to `rally_labels`.
 - `backend/app/refine/classifiers.py` — `RulesClassifier`, `XGBoostClassifier` (P(live))
 - `backend/app/refine/postprocess.py` — Stage C (`hysteresis`, `live_ratio_filter`, segments)
 - `backend/app/refine/serve_gate.py` — `score_serve`, `snap_end`
+- `backend/app/cv/phase_hints.py` — `HandBallState`, additive image possession cue
+- `backend/app/refine/phase_geometry.py` — measured tape/mesh, `net_faults`
+- `backend/app/rallyanalysis/refined_bounds.py` — `record_frame_limits`,
+  `adjust_record_spans`, `terminal_frame` shared consumer bounds
 - `backend/app/refine/config.py` — `RefineConfig` (ALL refine thresholds/weights)
 - `backend/app/pipeline.py` — `_refine_after_pass2` hook
 - `backend/app/learning/params.py` — `LearnedParams` (all Pass 1 `p1_*` params)
@@ -325,6 +368,11 @@ currently JSON-only, not yet promoted to `rally_labels`.
 ---
 
 ## Change log
+- 2026-12-10 — X.72: public summary consumes canonical reviewed ball bounds and
+  image-terminal evidence; playback boundaries and source artifacts unchanged.
+- 2026-12-10 — X.70: local contact formation, positive held-ball barriers,
+  measured same-side net failure, duplicate serve fragments and versioned shared
+  consumer bounds; corrected obsolete shadow-status/start/drop descriptions.
 - 2026-07-10 — Initial version. Documents Pass 1 net-crossing gate + `close_rally`
   padding/merge/tight-end, and the refine module's keep / start-later /
   end-sooner decisions. Refine is JSON-only/advisory at this date.
@@ -375,4 +423,4 @@ currently JSON-only, not yet promoted to `rally_labels`.
   `net_crossings_per_10s` was `0.0` and `p_live_max` capped at an identical
   ceiling across every window of the affected clip.
 
-**Last verified against code: 2026-07-20.**
+**Last verified against code: 2026-12-10.**

@@ -8,6 +8,8 @@ import {
   formatTimestampLabel,
   matchTipToRallySegment,
   loadClipResults,
+  listPastClips,
+  resumeAutomaticProcessing,
   normalizeAnalysisPreparationState,
   normalizeAnalysisResult,
   normalizeMatchSummary,
@@ -40,6 +42,40 @@ assert.deepEqual(filterExcludedFeedback(cachedTips, [], 30), cachedTips)
 // Exercise the actual saved-results loader: a positive waiting rejection must
 // stay empty, while the established no-serve fallback remains available.
 const originalApi = { ...api }
+// Separate serves must stay separate after backend padding normalization.
+const separateServes = buildRallySegments([{ refinedSegments: [
+  { start_frame: 6539, end_frame: 7345, ball_end_frame: 7219 },
+  { start_frame: 7348, end_frame: 7796, ball_end_frame: 7685 },
+] }], 30)
+assert.equal(separateServes.length, 2)
+assert.ok(separateServes[0].endSeconds < separateServes[1].startSeconds)
+// Video-reviewed boundaries: split the two serves inside old tile 11, keep
+// the continuous 15/16 exchange as one span, and omit the reviewed fault.
+const reviewedSegments = buildRallySegments([{ refinedSegments: [
+  { start_frame: 6539, end_frame: 6780, ball_end_frame: 6765, player_end_frame: 6765 },
+  { start_frame: 6978, end_frame: 7240, ball_end_frame: 7219, player_end_frame: 7219 },
+  { start_frame: 9070, end_frame: 9325, ball_end_frame: 9315, player_end_frame: 9315 },
+] }], 30)
+assert.equal(reviewedSegments.length, 3)
+assert.equal(findActiveRallySegment(reviewedSegments, 305), reviewedSegments[2])
+assert.equal(findActiveRallySegment(reviewedSegments, 320), null)
+assert.deepEqual(filterExcludedFeedback([{ sourceTimestampSeconds: 320 }, { sourceTimestampSeconds: 305 }],
+  [{ start_frame: 9544, end_frame: 9914, reason: 'reviewed_serve_fault_and_retrieval' }], 30),
+  [{ sourceTimestampSeconds: 305 }])
+try {
+  api.listVideos = async () => [{ id: 'pending' }, { id: 'confirmed' }]
+  api.getCoachingReport = async () => ({ report: null })
+  api.getVideo = async (id) => ({ jobs: [], player_identity: { status: id } })
+  api.listSelections = async () => ({ selections: [] })
+  const clips = await listPastClips()
+  assert.ok(clips.every(c => c.status === 'needs-start' && c.resumeStage === 'pass1'))
+  let started = null
+  api.startAutomatic = async (id) => { started = id; return { job_id: 'first' } }
+  assert.deepEqual(await resumeAutomaticProcessing('pending'), { job_id: 'first' })
+  assert.equal(started, 'pending')
+} finally {
+  Object.assign(api, originalApi)
+}
 try {
   api.getCoachingReport = async () => ({ report: { tips: [] } })
   api.getVideo = async () => ({ fps: 30, jobs: [{ kind: 'pass2', status: 'done' }] })
@@ -247,6 +283,16 @@ assert.deepEqual(segments[0].ballSpans, [
   { startFrame: 300, endFrame: 600 }, { startFrame: 630, endFrame: 900 },
 ])
 assert.deepEqual(withBallEnd[0].ballSpans, [{ startFrame: 18, endFrame: 245 }])
+const flightOnly = buildRallySegments([{ refinedSegments: [{ start_frame: 18, end_frame: 255,
+  ball_end_frame: 245, player_end_frame: 250, trajectory_end_frame: 220 }] }],30)
+assert.deepEqual(flightOnly[0].ballSpans, [{ startFrame: 18, endFrame: 220 }])
+assert.deepEqual(flightOnly[0].playerSpans, [{ startFrame: 18, endFrame: 250 }])
+assert.equal(flightOnly[0].endSeconds,255/30, 'stopping flight cannot shorten playback')
+for (const terminal of [null, 'invalid', 999]) {
+  const segment=buildRallySegments([{ refinedSegments: [{ start_frame:18,end_frame:255,
+    ball_end_frame:245,trajectory_end_frame:terminal }] }],30)[0]
+  assert.equal(segment.ballSpans[0].endFrame,245)
+}
 const overlappingPlayback = buildRallySegments([{ refinedSegments: [
   { start_frame: 100, end_frame: 200, ball_end_frame: 170 },
   { start_frame: 190, end_frame: 300, ball_end_frame: 280 },
@@ -254,6 +300,10 @@ const overlappingPlayback = buildRallySegments([{ refinedSegments: [
 assert.equal(overlappingPlayback.length, 1)
 assert.deepEqual(overlappingPlayback[0].ballSpans, [{ startFrame: 100, endFrame: 170 }, { startFrame: 190, endFrame: 280 }])
 assert.equal(buildRallySegments([{ refinedSegments: [{ start_frame: 100, end_frame: 200, ball_end_frame: null }] }], 30)[0].ballEndSeconds, 200 / 30)
+assert.deepEqual(buildRallySegments([{ refinedSegments: [
+  { start_frame: 100, end_frame: 200, ball_end_frame: 150, player_end_frame: 180 },
+  { start_frame: 190, end_frame: 300, ball_end_frame: 280 },
+] }], 30)[0].playerSpans, [{ startFrame: 100, endFrame: 180 }, { startFrame: 190, endFrame: 300 }])
 
 // Repeating-decimal rally starts quantized slightly early stay inside segment (no infinite seek loop):
 assert.deepEqual(findActiveRallySegment(refinedSegments, 95.13), refinedSegments[1]) // 2854/30 = 95.1333
@@ -285,17 +335,28 @@ const fullSummary = normalizeMatchSummary({
   forward_pressure_pct: 64,
   finishing_ability_pct: 68,
 })
-assert.equal(fullSummary.statusLabel, 'ĐÃ PHÂN TÍCH')
-assert.equal(fullSummary.teamA.score, 5)
-assert.equal(fullSummary.teamB.score, 3)
+assert.equal(fullSummary.statusLabel, 'CHƯA ĐỦ DỮ LIỆU')
+assert.equal(fullSummary.teamA.score, null)
+assert.equal(fullSummary.teamB.score, null)
 assert.deepEqual(fullSummary.teamA.players, ['P3', 'P4'])
 assert.equal(fullSummary.totalRallies, 8)
-assert.equal(fullSummary.totalShots, 42)
-assert.equal(fullSummary.avgShotsPerRally, 5.2)
-assert.equal(fullSummary.longestRallyShots, 14)
-assert.equal(fullSummary.primaryPlayerDistanceMeters, 70.3)
-assert.equal(fullSummary.forwardPressurePct, 64)
-assert.equal(fullSummary.finishingAbilityPct, 68)
+assert.equal(fullSummary.totalShots, null)
+assert.equal(fullSummary.avgShotsPerRally, null)
+assert.equal(fullSummary.longestRallyShots, null)
+assert.equal(fullSummary.primaryPlayerDistanceMeters, null)
+assert.equal(fullSummary.forwardPressurePct, null)
+assert.equal(fullSummary.finishingAbilityPct, null)
+
+const supportedSummary = normalizeMatchSummary({ total_rallies:24, determined_rallies:2,
+  total_shots:131, primary_player_distance_m:190,
+  team_a:{score:1},team_b:{score:1},longest_segment_seconds:23.3,
+  metric_quality:{version:1,status:'needs_review',shots:{status:'unknown'},
+    distance:{status:'unknown'},outcomes:{status:'partial'}} })
+assert.equal(supportedSummary.teamA.score,1)
+assert.equal(supportedSummary.determinedRallies,2)
+assert.equal(supportedSummary.totalShots,null)
+assert.equal(supportedSummary.primaryPlayerDistanceMeters,null)
+assert.equal(supportedSummary.longestSegmentSeconds,23.3)
 
 const fallbackSummary = normalizeMatchSummary(null, { totalRallies: 2, durationSeconds: 428.9 })
 assert.equal(fallbackSummary.totalRallies, 2)
@@ -305,8 +366,8 @@ assert.equal(fallbackSummary.teamB.score, null)
 assert.equal(fallbackSummary.finishingAbilityPct, null)
 
 // Studio helpers fixtures (X.14):
-assert.equal(computeCompositeScore({ forwardPressurePct: 64, finishingAbilityPct: 68 }), 66)
-assert.equal(computeCompositeScore({ forwardPressurePct: 45, finishingAbilityPct: null }), 45)
+assert.equal(computeCompositeScore({ forwardPressurePct: 64, finishingAbilityPct: 68 }), null)
+assert.equal(computeCompositeScore({ forwardPressurePct: 45, finishingAbilityPct: null }), null)
 assert.equal(computeCompositeScore({ forwardPressurePct: null, finishingAbilityPct: null }), null)
 
 const zoneAgg = summarizeShotZones({

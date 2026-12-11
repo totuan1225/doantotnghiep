@@ -70,7 +70,9 @@ def _torso_crop(frame: np.ndarray, box, keypoints) -> np.ndarray | None:
             ys = [p[1] for p in pts]
             x1, x2 = min(xs), max(xs)
             y1, y2 = min(ys), max(ys)
-    if x1 is None:
+    # A crouched athlete can have a horizontal shoulder/hip band. Such a
+    # sliver is not a useful shirt descriptor; use the measured body box.
+    if x1 is None or x2-x1<4 or y2-y1<max(4,.12*(box[3]-box[1])):
         bx1, by1, bx2, by2 = box
         bw, bh = bx2 - bx1, by2 - by1
         x1, x2 = bx1 + 0.25 * bw, bx2 - 0.25 * bw

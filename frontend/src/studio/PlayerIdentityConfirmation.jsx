@@ -232,6 +232,8 @@ export default function PlayerIdentityConfirmation({ videoId, frameCount, initia
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [alreadyConfirmed, setAlreadyConfirmed] = useState(null)
+  const [formatMessage, setFormatMessage] = useState('')
+  const manualFormatRef = useRef(false)
 
   const [resolvedFrameCount, setResolvedFrameCount] = useState(Number(frameCount) || 0)
   const lastFrame = Math.max(0, (resolvedFrameCount || 1) - 1)
@@ -267,6 +269,27 @@ export default function PlayerIdentityConfirmation({ videoId, frameCount, initia
       .finally(() => { if (!cancelled) setLoadingState(false) })
     return () => { cancelled = true }
   }, [videoId])
+
+  useEffect(() => {
+    if (initialMatchType !== 'auto' || loadingState || alreadyConfirmed) return undefined
+    let cancelled = false
+    const controller = new AbortController()
+    setFormatMessage('Đang nhận diện thể thức thi đấu…')
+    api.suggestMatchType(videoId, { signal: controller.signal }).then((result) => {
+      if (cancelled || manualFormatRef.current) return
+      if (result.match_type === 'singles' || result.match_type === 'doubles') {
+        setMatchType(result.match_type)
+        setFormatMessage(`Gợi ý tự động: ${result.match_type === 'singles' ? 'Đánh đơn (2 VĐV)' : 'Đánh đôi (4 VĐV)'}. Bạn có thể đổi nếu chưa đúng.`)
+      } else {
+        setFormatMessage('Chưa nhận diện chắc chắn thể thức. Hãy chọn Đánh đơn hoặc Đánh đôi bên dưới.')
+      }
+    }).catch((e) => {
+      if (!cancelled && !manualFormatRef.current && e.name !== 'AbortError') {
+        setFormatMessage('Chưa nhận diện được thể thức. Bạn vẫn có thể chọn Đánh đơn hoặc Đánh đôi bên dưới.')
+      }
+    })
+    return () => { cancelled = true; controller.abort() }
+  }, [videoId, initialMatchType, loadingState, alreadyConfirmed])
 
   // Shrinking to singles must drop P3/P4 so the payload can't carry a stale box.
   useEffect(() => {
@@ -313,6 +336,8 @@ export default function PlayerIdentityConfirmation({ videoId, frameCount, initia
   const complete = matchType && Array.from({ length: count }, (_, i) => boxes[i + 1]).every(Boolean)
 
   const drawBox = (pid, box) => {
+    manualFormatRef.current = true
+    setFormatMessage('')
     setBoxes((current) => ({ ...current, [pid]: box }))
     setError('')
     // Auto-advance so four boxes is four drags without extra clicks.
@@ -417,12 +442,13 @@ export default function PlayerIdentityConfirmation({ videoId, frameCount, initia
                 className={matchType === opt.value ? 'is-active' : ''}
                 aria-pressed={matchType === opt.value}
                 disabled={Boolean(alreadyConfirmed)}
-                onClick={() => setMatchType(opt.value)}
+                onClick={() => { manualFormatRef.current = true; setFormatMessage(''); setMatchType(opt.value) }}
               >
                 {opt.label}
               </button>
             ))}
           </div>
+          {formatMessage && <p role="status" style={{ margin: '8px 0 0', fontSize: 12.5, color: 'var(--st-text-dim)' }}>{formatMessage}</p>}
         </div>
         <div className="studio-subcard">
           <label className="studio-kpi-label" htmlFor="identity-frame-input" style={{ display: 'block', marginBottom: 8 }}>
