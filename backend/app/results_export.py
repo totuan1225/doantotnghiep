@@ -14,6 +14,7 @@ everywhere else in the app, not re-derived from guessing at row presence.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Any
 
@@ -69,6 +70,8 @@ def export_video_results(video_id: str,
         coaching_row = con.execute(
             "SELECT * FROM coaching_reports WHERE video_id=?", (video_id,)).fetchone()
         coaching_report = dict(coaching_row) if coaching_row else None
+        profile_row = con.execute('SELECT * FROM player_identity_profiles WHERE video_id=?',(video_id,)).fetchone()
+        automatic_profile = dict(profile_row) if profile_row else None
 
         # "the calibration used" — same resolution order as pipeline.effective_calibration:
         # this video's own override if it has one, else the active global calibration.
@@ -98,6 +101,7 @@ def export_video_results(video_id: str,
         "contact_events": contact_events,
         "coaching_report": coaching_report,
         "calibration": calibration,
+        "automatic_player_profile": automatic_profile,
     }
     log.info("exported results for %s: %s", video_id,
               {k: v["status"] for k, v in chain_status.items()})
@@ -174,6 +178,31 @@ def merge_video_results(video_id: str, payload: dict[str, Any]) -> dict[str, Any
     contact_events = payload.get("contact_events", [])
     coaching_report = payload.get("coaching_report")
     calibration = payload.get("calibration")
+    automatic_profile = payload.get('automatic_player_profile')
+    if automatic_profile is not None:
+        from .api.player_identities import ConfirmationIn, validate_confirmation
+        required = {'status','reference_frame','match_type','players_json','quality_json','algorithm_version','updated_at'}
+        if not isinstance(automatic_profile,dict) or not required.issubset(automatic_profile):
+            raise ValueError('Incomplete automatic profile')
+        if (not isinstance(automatic_profile['algorithm_version'],str)
+                or not automatic_profile['algorithm_version']
+                or not isinstance(automatic_profile['updated_at'],(int,float))
+                or not math.isfinite(automatic_profile['updated_at'])
+                or not isinstance(db.loads(automatic_profile['quality_json'],None),dict)
+                or not isinstance(db.loads(automatic_profile['players_json'],None),list)):
+            raise ValueError('Invalid automatic profile metadata')
+        if automatic_profile.get('status') not in ('collecting','ready','uncertain'):
+            raise ValueError('Invalid automatic profile status')
+        if automatic_profile['status']=='ready':
+            validate_confirmation(ConfirmationIn(reference_frame=automatic_profile['reference_frame'],
+                                  match_type=automatic_profile['match_type'],
+                                  players=db.loads(automatic_profile.get('players_json'),[])))
+            from .player_identities import get_confirmation
+            manual = get_confirmation(video_id)
+            if manual and manual['status']=='confirmed' and (
+                    manual['reference_frame'] != automatic_profile['reference_frame']
+                    or manual['players'] != db.loads(automatic_profile['players_json'],[])):
+                raise ValueError('Automatic results conflict with the owner-confirmed identities')
 
     for source in ("pass1", "pass2"):
         rows = [r for r in rally_labels if r["source"] == source]
@@ -181,6 +210,13 @@ def merge_video_results(video_id: str, payload: dict[str, Any]) -> dict[str, Any
             merge_rally_labels(video_id, source, rows)
 
     with db.connect() as con:
+        if automatic_profile is not None and not con.execute(
+                "SELECT 1 FROM player_identity_confirmations WHERE video_id=? AND status='confirmed'",(video_id,)).fetchone():
+            columns = ('status','reference_frame','match_type','players_json','quality_json','algorithm_version','updated_at')
+            con.execute(f"INSERT OR REPLACE INTO player_identity_profiles(video_id,{','.join(columns)}) VALUES ({','.join('?' for _ in range(8))})",
+                        (video_id,*(automatic_profile.get(k) for k in columns)))
+            if automatic_profile['status']=='ready':
+                con.execute('UPDATE videos SET match_type=? WHERE id=?',(automatic_profile['match_type'],video_id))
         for source, chunks in overlays.items():
             con.execute("DELETE FROM overlays WHERE video_id=? AND source=?",
                         (video_id, source))

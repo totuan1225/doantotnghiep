@@ -85,26 +85,27 @@ def _refined_rallies(
     fps = float(vrow["fps"]) if vrow and vrow["fps"] else 30.0
     ov_reader = reader or OverlayReader(video_id, overlay_source)
     drawn_ids = {r["id"] for r in p1_rows if db.loads(r.get("meta"), {}).get("user_drawn")}
+    from .refined_bounds import record_frame_limits, adjust_record_spans
+    limits=record_frame_limits(kept,fps,drawn_ids)
 
     spans_by_wid: dict[str, list[tuple[int, int, bool]]] = {}
     order: list[str] = []
-    for r in kept:
+    for index,r in enumerate(kept):
         wid = str(r.get("pass1_window_id") or f"{r['pass1_start_frame']}:{r['pass1_end_frame']}")
         if wid not in spans_by_wid:
             spans_by_wid[wid] = []
             order.append(wid)
-        rs, re = int(r["refined_start_frame"]), int(r["refined_end_frame"])
-        p1s = int(r.get("pass1_start_frame", rs))
-        sf, ef = max(rs, p1s), re
-        if ef <= sf:
-            sf, ef = rs, re
+        sf,ef=limits[index]
         entries = ov_reader.read_range(sf, ef)
         live_score = None if wid in drawn_ids else (r.get("confidence") or {}).get("mean_p_live")
         # Keep each original ordinal even if an earlier automatic segment is
         # rejected, so existing contacts still refer to the same rally IDs.
+        spans = [(a,b,b) for a,b in trim_active_play_spans(entries,sf,ef,fps)]
+        if wid not in drawn_ids:
+            spans = adjust_record_spans(r,spans,fps)
         spans_by_wid[wid].extend(
             (a, b, is_supported_rally_span(entries, a, b, fps, live_score))
-            for a, b in trim_active_play_spans(entries, sf, ef, fps))
+            for a, b, _ in spans)
 
     out: list[dict] = []
     for wid in order:
@@ -112,11 +113,16 @@ def _refined_rallies(
         if len(spans) == 1:
             a, b, supported = spans[0]
             if supported:
-                out.append({"id": wid, "source": "refined", "start_frame": a, "end_frame": b})
+                out.append({"id": wid, "window_id": wid, "source": "refined", "start_frame": a, "end_frame": b})
         else:
             for k, (a, b, supported) in enumerate(spans):
                 if supported:
-                    out.append({"id": f"{wid}_s{k}", "source": "refined", "start_frame": a, "end_frame": b})
+                    out.append({"id": f"{wid}_s{k}", "window_id": wid, "source": "refined", "start_frame": a, "end_frame": b})
+
+    from .reviewed_spans import apply_reviews
+    out = apply_reviews(out, p1_rows, context_reader=ov_reader)
+    # Keep the public readiness contract unchanged; display cutoffs belong to API.
+    out = [{key: r[key] for key in ('id', 'source', 'start_frame', 'end_frame')} for r in out]
 
     for r in p1_rows:
         meta = db.loads(r.get("meta"), {})

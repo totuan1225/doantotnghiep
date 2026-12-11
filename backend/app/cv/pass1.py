@@ -58,6 +58,17 @@ def _auto_detect_match_type(video_id: str, samples: list[tuple[int, int, int]]) 
     with db.connect() as con:
         vrow = con.execute("SELECT match_type FROM videos WHERE id=?", (video_id,)).fetchone()
         current_type = vrow["match_type"] if vrow else "auto"
+        if con.execute("SELECT 1 FROM player_identity_confirmations WHERE video_id=? AND status='confirmed'",
+                       (video_id,)).fetchone():
+            return current_type
+        profile = con.execute('SELECT status FROM player_identity_profiles WHERE video_id=?',(video_id,)).fetchone()
+        if profile and profile['status']=='ready':
+            return current_type
+        if profile and current_type in ('auto',None,''):
+            from .match_type_preview import classify_samples
+            detected_type = classify_samples([(near,far) for near,far,_ in samples])
+            if detected_type is None:
+                return None
         # Update when 'auto', unset, or when accidentally uploaded as singles but strongly doubles
         if current_type in ("auto", None, "") or (current_type == "singles" and vote_ratio >= 0.40):
             con.execute("UPDATE videos SET match_type=? WHERE id=?", (detected_type, video_id))

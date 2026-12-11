@@ -1,4 +1,4 @@
-"""Export match analysis results authentically based 100% on PickleIQ's actual data.
+"""Export statistics with measurement quality and separate pose candidates.
 
 Does NOT include fake tournament or external metadata (no Aura Sports, no Bảng F).
 Captures real video specs, court calibration, match type, rallies, contact events,
@@ -72,6 +72,10 @@ def build_isports_match_json(video_id: str, host_base_url: str = "") -> dict[str
     team_far = summary.get("team_a") or {}   # Team Far
 
     analyzable_rallies = get_analyzable_rallies(video_id)
+    if 'rally_metrics' in summary:
+        analyzable_rallies = [dict(id=r['rally_id'],start_frame=r['start_frame'],
+                                  end_frame=r['end_frame'],metric_quality=r)
+                              for r in summary['rally_metrics']]
     rally_count = len(analyzable_rallies)
 
     base = host_base_url.rstrip("/") if host_base_url else ""
@@ -96,11 +100,13 @@ def build_isports_match_json(video_id: str, host_base_url: str = "") -> dict[str
             pid_raw = c.get("player_id") or 1
             p_label = f"P{pid_raw}"
             c_time_s = round(float(c.get("timestamp_s") or (c.get("frame_idx", 0) / fps)), 3)
-            side = c.get("shot_side") or "right"
-            stroke_type = "forehand" if side == "right" else "backhand"
-            conf = round(float(c.get("confidence") or 0.8), 3)
+            side = c.get("shot_side")
+            stroke_type = "forehand" if side == "right" else "backhand" if side == "left" else None
+            conf = round(float(c['confidence']), 3) if c.get('confidence') is not None else None
 
             shot_item = {
+                "verificationStatus": "unverified",
+                "evidenceSource": "wrist_speed_peak",
                 "shotIndex": s_idx,
                 "player": p_label,
                 "team": c.get("team") or ("near" if pid_raw in (1, 2) else "far"),
@@ -118,30 +124,34 @@ def build_isports_match_json(video_id: str, host_base_url: str = "") -> dict[str
             shots_payload.append(shot_item)
 
         rallies_payload.append({
+            "metricQuality": r.get('metric_quality'),
             "rallyId": r_idx + 1,
             "startFrame": sf,
             "endFrame": ef,
             "startTimeSec": start_time_s,
             "endTimeSec": end_time_s,
             "durationSec": round(end_time_s - start_time_s, 3),
-            "shotCount": len(shots_payload),
-            "shots": shots_payload,
+            "shotCount": None,
+            "shots": [],
+            "contactCandidateCount": len(shots_payload),
+            "contactCandidates": shots_payload,
         })
 
     # Player metrics
     player_distances = summary.get("player_distances_m") or {}
-    fwd_pressure = round(float(summary.get("forward_pressure_pct") or 55.0), 1)
-    fin_ability = round(float(summary.get("finishing_ability_pct") or 50.0), 1)
+    fwd_pressure = summary.get("forward_pressure_pct")
+    fin_ability = summary.get("finishing_ability_pct")
 
     players_payload = {}
     for p_label in ["P1", "P2", "P3", "P4"]:
-        dist = float(player_distances.get(p_label, 0.0))
+        dist = player_distances.get(p_label)
         team_side = "near" if p_label in ("P1", "P2") else "far"
         players_payload[p_label] = {
             "player": p_label,
             "team": team_side,
-            "distanceCoveredMeters": round(dist, 1),
-            "totalShots": player_shot_counts.get(p_label, 0),
+            "distanceCoveredMeters": round(dist, 1) if dist is not None else None,
+            "totalShots": None,
+            "contactCandidateCount": player_shot_counts.get(p_label, 0),
             "forwardPressurePct": fwd_pressure,
             "finishingAbilityPct": fin_ability,
         }
@@ -149,14 +159,14 @@ def build_isports_match_json(video_id: str, host_base_url: str = "") -> dict[str
     # Authentic PickleIQ JSON Export
     return {
         "system": "PickleIQ AI Video Analytics",
-        "version": "2.0",
+        "version": "2.1",
         "video": {
             "id": video["id"],
             "filename": video.get("filename") or f"video_{video_id[:8]}.mp4",
             "matchType": video.get("match_type") or "doubles",
             "coachingFocus": video.get("coaching_focus") or "positioning",
             "analyzedAt": created_at_str,
-            "status": "completed",
+            "status": summary.get('status', 'needs_review'),
             "specs": {
                 "fps": round(fps, 2),
                 "resolution": f"{video.get('width', 1920)}x{video.get('height', 1080)}",
@@ -170,11 +180,16 @@ def build_isports_match_json(video_id: str, host_base_url: str = "") -> dict[str
             "standard": "USA Pickleball",
             "dimensionsMetres": "13.41 x 6.10",
             "nonVolleyZoneKitchenMetres": 2.13,
-            "calibrationStatus": "calibrated",
+            "calibrationStatus": ((summary.get('metric_quality') or {}).get('calibration') or {}).get('status','unknown'),
         },
         "matchSummary": {
-            "totalRallies": rally_count,
-            "totalShots": len(all_contacts),
+            "totalRallies": summary.get('total_rallies',rally_count),
+            "processedRallies": summary.get('processed_rallies'),
+            "totalShots": summary.get('total_shots'),
+            "metricQuality": summary.get('metric_quality'),
+            "scoreKind": summary.get('score_kind','unknown'),
+            "determinedRallies": summary.get('determined_rallies',0),
+            "outcomeEvidence": summary.get('outcome_evidence',[]),
             "teamNear": {
                 "label": "Đội Sân Gần (Near)",
                 "color": "Green (#3fa34d)",

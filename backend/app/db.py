@@ -318,6 +318,17 @@ CREATE TABLE IF NOT EXISTS player_identity_confirmations (
   players_json TEXT,
   updated_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS player_identity_profiles (
+  video_id TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('collecting','ready','uncertain')),
+  reference_frame INTEGER,
+  match_type TEXT,
+  players_json TEXT NOT NULL DEFAULT '[]',
+  quality_json TEXT NOT NULL DEFAULT '{}',
+  algorithm_version TEXT NOT NULL,
+  updated_at REAL NOT NULL
+);
 """
 
 # Columns added after the initial schema shipped. executescript won't ALTER an
@@ -448,6 +459,7 @@ VIDEO_SCOPED_TABLES = (
     "window_grades", "contact_events", "coaching_reports",
     "coaching_selections", "coaching_marks", "tip_feedback",
     "player_identity_confirmations",
+    "player_identity_profiles",
 )
 
 

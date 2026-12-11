@@ -101,7 +101,7 @@ export default function AppRoot() {
           <button style={btnStyle(true)} onClick={() => setMode('testing')}>Testing</button>
         </div>
       )}
-      <div style={{ display: mode === 'consumer' ? 'block' : 'none' }}>
+      <div className="studio-consumer-shell" data-active={mode === 'consumer'} style={{ display: mode === 'consumer' ? 'block' : 'none' }}>
         {workspaceVisited && <StudioApp user={user}
           onLogout={logout}
           onOpenAdmin={canUseTesting ? () => navigate('admin') : null}

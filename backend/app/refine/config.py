@@ -158,6 +158,8 @@ class RefineConfig:
     serve_lookback_s: float = 3.0   # also search this far before the rising edge
                                     # (the smoothed rising edge lags the serve
                                     # by up to ratio_window_s + flight time)
+    serve_candidate_context_s: float = 1.0  # setup evidence must precede THIS contact
+    phase_terminal_tail_s: float = 0.35
     serve_gate_min: float = 0.25
     serve_contact_speed_mps: float = 4.0    # min initial ball speed at contact
     serve_contact_near_m: float = 2.0       # contact this near the server (court m,

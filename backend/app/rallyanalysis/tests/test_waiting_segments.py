@@ -8,7 +8,7 @@ from ...api import annotate
 from ...cv import overlays
 from ...refine import config
 from .. import readiness
-from ..active_play import is_supported_rally_span, trim_active_play_spans
+from ..active_play import is_supported_rally_span, player_end_frame, trim_active_play_spans
 
 
 def track(start=0, fps=30, crossing=False):
@@ -61,6 +61,21 @@ def test_serve_fault_before_net_is_kept():
 
 def test_missing_ball_at_end_does_not_cut_live_rally():
     assert trim_active_play_spans(track(crossing=True), 0, 150, mean_p_live=.52)[-1][1] == 150
+    assert player_end_frame(track(crossing=True), 0, 150, 30)==150
+
+
+def test_confirmed_out_bounce_stops_players_before_playback_tail():
+    # Terminal out bounce is observed, followed by dead ball; not just the
+    # final successful detector sample of a live rally.
+    def flight(a,b,x0,y0,x1,y1,px0,py0,px1,py1):
+        return [{'f':f,'world':[x0+(x1-x0)*(f-a)/(b-a),y0+(y1-y0)*(f-a)/(b-a)],
+                 'ball':[px0+(px1-px0)*(f-a)/(b-a),py0+(py1-py0)*(f-a)/(b-a),3,.9],
+                 'obs':True} for f in range(a,b+1)]
+    entries=flight(10,50,3.,2.,3.,10.,900,200,900,600)
+    entries+=flight(51,80,3.,10.,7.5,10.,900,600,1600,600)
+    entries[-1]['evt']={'kind':'bounce','in':False,'side':'near'}
+    entries+=flight(81,110,7.5,10.,8.,10.,1600,600,1620,600)
+    assert player_end_frame(entries,0,120,30)==80
 
 
 @pytest.fixture
@@ -87,6 +102,8 @@ def test_api_readiness_agree_and_surviving_contact_ids_stay_stable(stored_candid
     records, _ = stored_candidates
     api_result = annotate.get_refined("wait-test")
     assert len(api_result["rallies"]) == 1
+    assert api_result['rallies'][0]['player_end_frame']==api_result['rallies'][0]['end_frame']
+    assert api_result['windows'][0]['segments'][0]['player_end_frame']==api_result['rallies'][0]['player_end_frame']
     assert api_result["excluded_rallies"] == [
         {"start_frame": 0, "end_frame": 90, "reason": "no_live_play_evidence"}]
     ready = readiness._get_rallies("wait-test")

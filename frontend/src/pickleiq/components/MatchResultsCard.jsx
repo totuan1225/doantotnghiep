@@ -25,13 +25,6 @@ export default function MatchResultsCard({ summary, loading = false }) {
   const distanceText = summary?.primaryPlayerDistanceMeters != null
     ? `${Math.round(summary.primaryPlayerDistanceMeters)} m`
     : '—'
-  const forwardPressureText = summary?.forwardPressurePct != null
-    ? `${Math.round(summary.forwardPressurePct)}%`
-    : '—'
-  const finishingAbilityText = summary?.finishingAbilityPct != null
-    ? `${Math.round(summary.finishingAbilityPct)}%`
-    : '—'
-
   const showSparseNote = !loading && (summary?.totalRallies || 0) > 0 && (summary?.determinedRallies || 0) === 0
 
   return (
@@ -42,13 +35,14 @@ export default function MatchResultsCard({ summary, loading = false }) {
           KẾT QUẢ TRẬN ĐẤU
         </h2>
         <span className="pickleiq-match-badge">
-          {loading ? 'ĐANG TÍNH...' : (summary?.statusLabel || 'ĐÃ PHÂN TÍCH')}
+          {loading ? 'ĐANG TÍNH...' : (summary?.statusLabel || 'CHƯA ĐỦ DỮ LIỆU')}
         </span>
       </header>
 
       <div className="pickleiq-match-divider" />
 
-      <div className="pickleiq-match-teams" aria-label="Tỉ số các đội theo số pha thắng">
+      <p className="pickleiq-match-note">Số pha thắng có bằng chứng: {summary?.determinedRallies ?? 0}/{summary?.totalRallies ?? 0} pha. Chưa phải điểm số trận đấu.</p>
+      <div className="pickleiq-match-teams" aria-label="Số pha thắng có bằng chứng">
         <div className="pickleiq-team-row is-team-a">
           <div className="pickleiq-team-identity">
             <span className="pickleiq-team-dot" aria-hidden="true" />
@@ -80,7 +74,7 @@ export default function MatchResultsCard({ summary, loading = false }) {
 
       <div className="pickleiq-match-metrics-grid" aria-label="Thống kê pha bóng và cú đánh">
         <div className="pickleiq-match-metric-tile">
-          <span className="pickleiq-match-metric-label">Tổng pha bóng</span>
+          <span className="pickleiq-match-metric-label">Pha bóng phát hiện</span>
           <span className="pickleiq-match-metric-value">{totalRalliesText}</span>
         </div>
         <div className="pickleiq-match-metric-tile">
@@ -101,29 +95,29 @@ export default function MatchResultsCard({ summary, loading = false }) {
 
       <dl className="pickleiq-match-details" aria-label="Chỉ số thi đấu tổng hợp">
         <div className="pickleiq-match-detail-row">
-          <dt>Thời lượng thi đấu</dt>
+          <dt>Thời lượng video</dt>
           <dd>{durationText}</dd>
         </div>
         <div
           className="pickleiq-match-detail-row"
           title={summary?.primaryPlayerLabel ? `VĐV di chuyển nhiều nhất: ${summary.primaryPlayerLabel}` : undefined}
         >
-          <dt>Quãng đường VĐV chính</dt>
+          <dt>Quãng đường cao nhất (ước tính)</dt>
           <dd>{distanceText}</dd>
         </div>
         <div className="pickleiq-match-detail-row">
-          <dt>Forward Pressure</dt>
-          <dd>{forwardPressureText}</dd>
+          <dt>Tổng cú đánh</dt>
+          <dd>{summary?.totalShots != null ? totalShotsText : 'Chưa xác định'}</dd>
         </div>
         <div className="pickleiq-match-detail-row">
-          <dt>Finishing Ability</dt>
-          <dd>{finishingAbilityText}</dd>
+          <dt>Hiệu chỉnh sân</dt>
+          <dd>{summary?.metricQuality?.calibration?.status === 'passed' ? 'Đã kiểm tra' : 'Cần kiểm tra'}</dd>
         </div>
       </dl>
 
       {showSparseNote && (
         <p className="pickleiq-match-note">
-          Clip chưa đủ dữ liệu quỹ đạo bóng để tính tỉ số và khả năng dứt điểm.
+          Chưa đủ bằng chứng để xác định tổng cú đánh và kết quả toàn trận.
         </p>
       )}
     </section>

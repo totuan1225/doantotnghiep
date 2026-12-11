@@ -4,6 +4,29 @@ Nguồn yêu cầu: Người dùng báo một số đoạn video phân tích đa
 
 ## Phân tích
 
+### Nghiệm thu follow-up BUG-0043 — 2026-12-03
+
+- Đã đối chiếu raw 96–110/204–218 s và chi tiết 3110–3210/6255–6320; ảnh lưu ignored data/debug/x40-followup/. Pha 5 không kết thúc ở 3031, P1 còn đánh/đuổi tới khoảng 3165; pha 10 còn lượt trả sau double-bounce giả 6232, điểm chết khoảng 6283.
+- Thêm terminal_evidence negative version 1 cho các overlay được rebuild, không đổi event kind hoặc raw geometry; raw cũ không có evidence không bị thay hành vi. Review extension có context_span chỉ trong Pass 1 window đã xử lý và không chồng rally khác. Phần sửa cụ thể: 2928–3180, ball/player end 3165; 6184–6295, ball/player end 6283. Các correction 11/15–16/17 trước đó giữ nguyên, rebase source theo stable ID trong staging; 23 pha khác và API 8 clip khác không đổi.
+- Readiness/API nhất quán; contact 568→576, giữ 567 ID cũ, rebuild coaching local fallback/summary/export. Raw ball/world/evt kind, toàn bộ players/profile/confirmation/selection/marks/feedback không đổi. Chỉ thêm terminal evidence/ball_visual và review metadata có nguồn.
+- 90 pytest và node overlay/integration/frame-clock, build/compile/diff PASS. Chrome: 12 ca seek/two modes, 4 lần phát qua đúng boundary cũ vẫn PHA 5/10, P1 ở 3140 còn khung; ảnh 800/1440/fullscreen đã xem. Các trường hợp đợi cache lạnh trong test được poll đúng, không dùng sleep cố định để coi overlay rỗng là lỗi.
+- Publish scoped/fingerprint với reviewed_labels=True; snapshot before.db/staged.db và manifest. Fingerprint mới 991e58b1…; eight clips unchanged. Sau publish phát hiện backend cũ 9088/11012 vẫn trả code cũ cùng cổng 8420; đã dừng đúng cây dev cũ bằng quyền công cụ được cấp, giữ stack mới 12884/28384 và frontend 14824. API live ba lần đều đúng 25 pha/đuôi 5/10, overlay 6250 đã có nguồn ảnh mới, frontend 5173 HTTP 200.
+- BUG-0043 VERIFIED rồi CLOSED; parent X.25 còn IN_PROGRESS với ca lịch sử. Rollback đồng thời review/derived data bằng publish before.db với fingerprint hiện tại và reviewed_labels=True. Không commit/push.
+
+- Follow-up 2026-12-03 / BUG-0043: người dùng báo pha 5 và 10 hiện vẫn cắt sớm. Đọc lại active_play và hồ sơ trước code; audit raw 95–110 s và 203–218 s, tìm terminal event giả/record thiếu rồi sửa chung API/readiness/player cutoff. Snapshot/rebuild/publish đúng video, bảo toàn correction cũ và clip khác.
+- Chốt sau raw audit: double bounce 3016/3031 có world obs=False; 6232 bị coi bounce lần hai nhưng sau đó có flight qua lưới xác nhận tại 6275. Thêm evidence phủ định terminal vào overlay mới (không đổi kind/ball/world), áp dụng khi xử lý Pass 2 mới và staging clip này. Legacy không có evidence giữ nguyên hợp đồng, tránh đổi ranh giới các clip chưa rebuild. Khi evidence hiện diện, trimmer tìm explicit terminal hợp lệ tiếp theo thay vì để heuristic sớm che khuất một out event thật. Sau sửa audit lại điểm chết và đặt correction có nguồn nếu cần trim hậu kỳ. Rebuild derived data và giữ các correction cũ qua rebase source span có kiểm chứng.
+
+- Đọc lại 2026-12-02, follow-up BUG-0041: bản sửa padding chưa giải quyết ranh giới bên trong pha 11, split sai 15–16 và đoạn lỗi 17. Tiếp tục IN_PROGRESS: audit video gốc theo thời gian trước, cập nhật kế hoạch dựa trên chứng cứ, dùng ranh giới chung API/readiness và rebuild dữ liệu phụ thuộc trên snapshot. Nghiệm thu phải khớp nội dung rally, không chỉ số tile.
+
+### Nghiệm thu follow-up BUG-0041 — 2026-12-02
+
+- Đã review code và dữ liệu: generic `reviewed_spans.apply_reviews` đọc correction trong meta Pass 1, chỉ áp dụng khi các source span khớp và toàn nhóm hợp lệ. API/readiness dùng cùng correction; nguồn agent_video_review, không nhãn human giả. ID sibling giữ nguyên. Publish opt-in review metadata kiểm tra không thay range/source hoặc meta khác, rollback cùng derived results.
+- Raw contact sheets và ảnh chi tiết lưu ignored `data/debug/x25-boundaries/`. 6539–7345 thành 6539–6780 (ball/player 6765) + 6978–7240 (ball/player 7219). 8958–9140 + 9150–9462 nối/trim thành 9070–9325 (ball/player 9315). Loại 9544–9914 theo giao hỏng/nhặt trả bóng. 25 tile được đánh số lại; nội dung khác giữ nguyên.
+- Test từ backend: `.venv/Scripts/python.exe -m pytest app/rallyanalysis/tests/test_reviewed_spans.py app/rallyanalysis/tests/test_refined_bounds.py app/rallyanalysis/tests/test_waiting_segments.py app/rallyanalysis/tests/test_readiness.py app/rallyanalysis/tests/test_match_summary.py app/rallyanalysis/tests/test_contact_detect.py app/tests/test_identity_repair.py -q`: 79 passed. Node integration/overlay, compileall và git diff --check PASS. Không đổi frontend runtime nên không yêu cầu build lại.
+- Chrome headless riêng trên staging 8421/5174: 25 tile, 8 lần click/seek đúng hai chế độ; qua 305 s giữ cùng pha 16, skip từ cuối 16 sang 338 s tránh pha lỗi, full video tua được 320 s. Screenshot inspected có P1–P4 và ranh giới đúng; browser.json và reviewed-boundaries.png lưu evidence. Icon font mạng không tải trong headless là giới hạn môi trường, không thay CSS.
+- Contacts 604→568, giữ 561 contact_id cũ theo frame/player; rebuild coaching local fallback, summary/export. Overlay/profile/confirmation/selection/marks/feedback và 8 clip khác không đổi. Snapshot before.db/staged.db và manifest có fingerprint; publish `reviewed_labels=True` đã đạt, live fingerprint 476ba27c… khớp staging. Backend chính restart, API 8420 xác nhận 25 spans và các ranh giới, frontend 5173 HTTP 200.
+- BUG-0041 VERIFIED rồi CLOSED cho clip cụ thể. X.25 vẫn IN_PROGRESS với ca lịch sử BUG-0017/chất lượng tự động chưa nghiệm thu. Không coi correction đã đối chiếu là bản nâng chất lượng tự động cho mọi video. Rollback: publish before.db với reviewed_labels=True và fingerprint hiện tại, khôi phục đồng thời review/derived data.
+
 - Mục tiêu: Không kết thúc đoạn phát chỉ vì detector tạm thời mất dấu bóng; chỉ cắt tại điểm chết khi có bằng chứng dead-ball, còn lại giữ tới ranh giới Pass 1/refined.
 - Phạm vi: `backend/app/rallyanalysis/active_play.py` và luồng `/refined` trong `backend/app/api/annotate.py`; không thay đổi dữ liệu lưu hoặc chạy lại Pass 2.
 - Bằng chứng: Video `0409fe48648542ffb6b98e0b11cfd34f` có pha 21 Pass 1 `12783–13407`, refined `12845–13425`; active-play trước sửa trả span `13044–13337`, ball end `13322`, trong khi không tìm thấy dead-ball event. Ảnh đầu vào cho thấy user xem pha 21 khi rally vẫn đang diễn ra. Với pha 3, Pass 1 end `2058` nhưng refined end `2086`; frame gốc tới 2086 cho thấy rally còn tiếp diễn, trong khi API giới hạn ở 2058.
@@ -11,6 +34,13 @@ Nguồn yêu cầu: Người dùng báo một số đoạn video phân tích đa
 - Phụ thuộc/rủi ro: Kéo tới refined end khi tracking rơi có thể giữ thêm đoạn sau điểm nếu detector bỏ sót event chết bóng; ranh giới được giới hạn bởi cửa sổ Pass 1/refined.
 
 ## Kế hoạch
+
+### Follow-up BUG-0041: kết quả được đối chiếu video
+
+1. Video gốc xác nhận lượt mới ở khoảng 233 s nằm trong tile 11; tile 15 chủ yếu chờ giao, cùng lượt với 16; tile 17 giao hỏng rồi nhặt/trả bóng. Overlay chỉ có hit 6740 rồi mất bóng, bỏ lỡ lần giao mới; serve gate lại nhận bounce 8972 thành anchor. Không suy ra điểm cắt mới chỉ từ mất dấu.
+2. Lưu review có nguồn `agent_video_review` trong meta của đúng Pass 1 window, gồm các source span cần sửa và replacement; không ghi nhãn human giả, không thêm bước vẽ cho người dùng. Helper chung áp dụng cùng correction vào API/readiness, giữ ID của đoạn không đổi. Chỉ áp dụng khi source span khớp chính xác, bỏ qua review stale hoặc không hợp lệ.
+3. Rebuild contacts/report trên snapshot; publish review metadata và dữ liệu phụ thuộc trong một transaction có fingerprint. Snapshot trước/sau cho rollback, không thay tracking/model hoặc clip khác. Đây là sửa kết quả đã được đối chiếu của clip cụ thể; chưa coi là cải thiện chất lượng tự động cho mọi video.
+4. Nghiệm thu: raw frame evidence, fixture split/merge/exclude/stale/manual và ID, API/readiness nhất quán, Chrome kiểm tra seek/chuyển pha/ẩn đoạn lỗi trong hai chế độ; số tile phải phản ánh nội dung đã sửa, không dùng riêng số tile làm bằng chứng.
 
 1. Sửa helper active-play để giữ span cuối tới `end_frame` nếu không tìm được dead-ball; giữ `ball_end_frame` tại quan sát cuối. File: `backend/app/rallyanalysis/active_play.py`.
 2. Bảo toàn `refined_end_frame` khi API `/refined` chuẩn hóa span; chỉ start vẫn bị chặn dưới bởi Pass 1. File: `backend/app/api/annotate.py`.
@@ -66,6 +96,30 @@ Không cần migration; helper đọc lại overlay đã lưu.
 ## Kết thúc
 
 - Chưa hoàn thành.
+
+### Điều tra 2026-12-02 — pha 11 vdpick6 mới
+
+- [BUG-0040](../tracking/BUGS.md#bug-0040): kiểm tra API live và adapter, xác định hai segment 6539–7362 và 7348–7796 chồng 14 frame; UI union thành 41,9 s. Refine record trước giữ đuôi đến 245,4 s, record tiếp theo bắt đầu 244,867 s. Đây là nguyên nhân gộp xác định trong dữ liệu/mã, chưa xác nhận từng ranh giới chơi/nghỉ bằng ảnh mới.
+- Lượt này trả lời nguyên nhân theo câu hỏi người dùng; chưa sửa code, chưa đổi ranh giới hoặc reprocess video. Lần sửa tracking X.38 đã chủ động bảo toàn các ranh giới này. Cần audit hình và kiểm tra đầu/cuối các record trước triển khai sửa tách pha.
+
+### Triển khai 2026-12-02 — BUG-0040
+
+- Người dùng yêu cầu sửa thực tế sau chẩn đoán; đã đọc lại kế hoạch và đối chiếu annotate/active_play/readiness/adapter trước code.
+- Kế hoạch cụ thể: snapshot baseline API và ảnh 3:38–4:20; xác nhận lượt giao mới. Chuẩn hóa ranh giới giữa các refine record có serve mới rõ để đuôi pha trước không đè lên pha sau. API và readiness phải dùng cùng kết quả, giữ nhãn vẽ tay và không cắt một pha vì mất bóng. Thêm test overlap, gap thật/mất dấu, sparse/manual, backend/adapter; kiểm tra tile 11/12 và seek bằng browser, áp dụng backend local khi không có job hoạt động.
+- Không chạy lại tracking hoặc đổi profile P1–P4, không ghi đè overlay/media. Lưu bằng chứng/rollback tại data/debug/x25-phase11. BUG-0040 chuyển IN_PROGRESS; các ca lịch sử chưa nghiệm thu của X.25 vẫn giữ mở.
+- Audit phát hiện hệ quả vùng chồng: contact frame 7360/P3 bị tính cho cả `_s1` và `_s2`. Cần dựng lại contacts/coaching/summary/export của riêng clip trên staging sau sửa chung API/readiness; giữ contact_id của sự kiện không đổi theo (rally_id,frame_idx,player_id), giữ profile/overlays/labels/bóng nguyên trạng, publish scoped có fingerprint. Không gọi LLM ngoài.
+
+### Nghiệm thu BUG-0040 — 2026-12-02
+
+- Đã triển khai và qua IN_REVIEW: helper refined_bounds dùng chung API/readiness, giới hạn đúng phần padding chồng khi có serve mới rõ; fixture 30/60fps, manual, mất metadata, rising-edge, formation/flight yếu, raw live còn diễn ra, anchor muộn và overlap lớn đều được bảo vệ. Không đổi frontend playback merge hoặc khoảng mất bóng 105 frame của cùng một rally.
+- API trước: 6539–7362 và 7348–7796, frontend gộp 41,9 s. Sau: **6539–7345** (26,9 s) và **7348–7796** (14,9 s). UI có **26 pha**, tile PHA 11 = 3:38–4:05, PHA 12 = 4:05–4:20; hai khoảng không chồng. Đây là chuẩn hóa padding giữa hai record, không phải cắt tùy ý theo lần cuối thấy bóng.
+- So sánh cả 9 API baseline: chỉ end của segment báo lỗi đổi 7362→7345; ranh giới các segment khác và cả 8 clip khác giữ nguyên. Đã xem source contact sheet 3:38–4:20 và ảnh Chrome separate-11-12.png.
+- **64 pytest PASS**: test_refined_bounds, test_waiting_segments, test_readiness, test_match_summary, test_contact_detect, test_identity_repair. Node integration/overlay fixtures, compileall và diff check PASS. Không sửa frontend runtime nên không build lại; fixture adapter mới kiểm chứng hai segment qua builder thật vẫn tách.
+- Browser thực trên DB staging: 26 tile, bấm PHA 11 seek 217,987 s và PHA 12 seek 244,953 s; cả hai chế độ đúng HUD/pha. Phát qua ranh giới 7340→pha 12 chuyển đúng, không kẹt. Bằng chứng data/debug/x25-phase11/browser.json và separate-11-12.png.
+- Dựng lại contact/coaching local/summary/export trên snapshot: 606→604 contact, bỏ hai sự kiện của pha trước trong vùng chồng; giữ **604/604 contact_id** cho sự kiện không đổi. Không gọi LLM ngoài, không sửa overlay, profile, labels, selections hoặc video. Bản trước và manifest lưu data/debug/x25-phase11/.
+- Đã publish bằng repair_player_identity.py --publish với fingerprint; backend 8420 và frontend 5173 chạy bản mới. API live trả hai segment mới; contact 7360/P3 chỉ còn ở `_s2`, không còn bản `_s1`. Fingerprint clip đích bằng staged và **8 clip khác nguyên trạng**. Các server/browser thử đã dừng sau kiểm tra.
+- BUG-0040 đã VERIFIED/CLOSED. X.25 vẫn IN_PROGRESS cho BUG-0017 và các ca lịch sử chưa nghiệm thu; không đánh dấu hoàn thành toàn bộ task.
+- Rollback: hoàn nguyên thay đổi refined_bounds và hai consumer, đồng thời restore scoped contact/coaching qua manifest/snapshot của clip (fingerprint bảo vệ); không thay toàn DB.
 
 
 ## B? sung ph?m vi sau ph?n h?i ng?y 2026-11-27

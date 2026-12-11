@@ -1,12 +1,12 @@
 import { api } from '../api.js'
 
-// confirmPlayers=true (Studio's pipeline): the backend stores a 'pending'
+// confirmPlayers=true (legacy manual clients): the backend stores a 'pending'
 // identity-confirmation row and does NOT queue Pass 1, so the caller must run
 // the P1–P4 confirmation step (confirmPlayerIdentities + queueFirstPass) before
 // any pass runs. The legacy /testing flow leaves it false and keeps the old
 // upload-and-go behaviour untouched.
-export async function startPickleIQAnalysis({ file, gameType, analysisType, onProgress, signal, confirmPlayers = false }) {
-  const video = await api.uploadVideo(file, gameType, onProgress, { signal, confirmPlayers })
+export async function startPickleIQAnalysis({ file, gameType, analysisType, onProgress, signal, confirmPlayers = false, automaticPlayers = false }) {
+  const video = await api.uploadVideo(file, gameType, onProgress, { signal, confirmPlayers, automaticPlayers })
   await api.updateVideo(video.id, {
     coaching_focus: analysisType,
   }, { signal })
@@ -329,41 +329,55 @@ function normalizeTeamSummary(rawTeam, defaultLabel, defaultSide) {
 
 export function normalizeMatchSummary(raw, fallback = {}) {
   const safe = raw && typeof raw === 'object' ? raw : {}
+  const quality = safe.metric_quality?.version === 1 ? safe.metric_quality : null
+  const knownShots = ['verified', 'estimated'].includes(quality?.shots?.status)
+  const knownDistance = ['measured', 'estimated'].includes(quality?.distance?.status)
+  const knownOutcomes = ['supported', 'partial'].includes(quality?.outcomes?.status)
   const fallbackRallies = toFiniteOrNull(fallback?.totalRallies)
   const fallbackDuration = toFiniteOrNull(fallback?.durationSeconds)
   const totalRallies = toFiniteOrNull(safe.total_rallies) ?? fallbackRallies ?? 0
-  const determinedRallies = toFiniteOrNull(safe.determined_rallies) ?? 0
-  const totalShots = toFiniteOrNull(safe.total_shots)
-  const avgShotsPerRally = toFiniteOrNull(safe.avg_shots_per_rally)
-  const longestRallyShots = toFiniteOrNull(safe.longest_rally_shots)
+  const determinedRallies = knownOutcomes ? (toFiniteOrNull(safe.determined_rallies) ?? 0) : 0
+  const totalShots = knownShots ? toFiniteOrNull(safe.total_shots) : null
+  const avgShotsPerRally = knownShots ? toFiniteOrNull(safe.avg_shots_per_rally) : null
+  const longestRallyShots = knownShots ? toFiniteOrNull(safe.longest_rally_shots) : null
   const rawDuration = toFiniteOrNull(safe.duration_seconds)
   const durationSeconds = (rawDuration !== null && rawDuration > 0) ? rawDuration : fallbackDuration
 
   return {
     videoId: safe.video_id || null,
-    statusLabel: 'ĐÃ PHÂN TÍCH',
-    teamA: normalizeTeamSummary(safe.team_a, 'Đội A', 'far'),
-    teamB: normalizeTeamSummary(safe.team_b, 'Đội B', 'near'),
+    statusLabel: quality?.status === 'verified' ? 'ĐÃ XÁC MINH' : 'CHƯA ĐỦ DỮ LIỆU',
+    metricQuality: quality,
+    scoreKind: safe.score_kind || 'unknown',
+    matchType: safe.match_type || null,
+    rallyMetrics: safeArray(safe.rally_metrics),
+    outcomeEvidence: safeArray(safe.outcome_evidence),
+    rallyCoverage: safe.rally_coverage && typeof safe.rally_coverage === 'object'
+      ? safe.rally_coverage : null,
+    pickleballScore: safe.pickleball_score && typeof safe.pickleball_score === 'object'
+      ? safe.pickleball_score : null,
+    teamA: normalizeTeamSummary({ ...safe.team_a, score: knownOutcomes ? safe.team_a?.score : null }, 'Đội A', 'far'),
+    teamB: normalizeTeamSummary({ ...safe.team_b, score: knownOutcomes ? safe.team_b?.score : null }, 'Đội B', 'near'),
     switchedSides: Boolean(safe.switched_sides),
     totalRallies,
     determinedRallies,
     totalShots,
     avgShotsPerRally,
     longestRallyShots,
+    longestSegmentSeconds: toFiniteOrNull(safe.longest_segment_seconds),
     durationSeconds,
     activeDurationSeconds: toFiniteOrNull(safe.active_duration_seconds),
-    primaryPlayerId: toFiniteOrNull(safe.primary_player_id),
-    primaryPlayerLabel: typeof safe.primary_player_label === 'string' ? safe.primary_player_label : null,
-    primaryPlayerDistanceMeters: toFiniteOrNull(safe.primary_player_distance_m),
-    playerDistancesMeters: safe.player_distances_m && typeof safe.player_distances_m === 'object'
+    primaryPlayerId: knownDistance ? toFiniteOrNull(safe.primary_player_id) : null,
+    primaryPlayerLabel: knownDistance && typeof safe.primary_player_label === 'string' ? safe.primary_player_label : null,
+    primaryPlayerDistanceMeters: knownDistance ? toFiniteOrNull(safe.primary_player_distance_m) : null,
+    playerDistancesMeters: knownDistance && safe.player_distances_m && typeof safe.player_distances_m === 'object'
       ? Object.fromEntries(
           Object.entries(safe.player_distances_m)
             .filter(([, v]) => toFiniteOrNull(v) !== null)
             .map(([k, v]) => [k, Number(v)]),
         )
       : {},
-    forwardPressurePct: toFiniteOrNull(safe.forward_pressure_pct),
-    finishingAbilityPct: toFiniteOrNull(safe.finishing_ability_pct),
+    forwardPressurePct: null,
+    finishingAbilityPct: null,
   }
 }
 
@@ -468,6 +482,10 @@ export async function generatePlayerAnalysis(videoId, finalVideoUrl, signal) {
 // couple of extra requests (report, and for non-ready ones, jobs +
 // selections) since none of that rides along with /videos; fine at the
 // scale of one user's own history.
+export async function resumeAutomaticProcessing(videoId, signal) {
+  return api.startAutomatic(videoId, { signal })
+}
+
 export async function listPastClips() {
   const videos = await api.listVideos().catch(() => [])
   const withStatus = await Promise.all(safeArray(videos).map(async (v) => {
@@ -490,16 +508,8 @@ export async function listPastClips() {
     ])
     const jobs = videoDetail?.jobs || []
     const pass1Job = jobs.find((job) => job.kind === 'pass1')
-    const identity = normalizePlayerIdentityState(videoDetail?.player_identity)
-    // Uploaded through Studio's confirmation flow but P1–P4 never confirmed:
-    // Pass 1 was deliberately not queued, so resume lands back on that step.
-    if (identity.needsConfirmation && !pass1Job) {
-      return { ...base, status: 'needs-identity', ready: true, resumeStage: 'identity', statusLabel: 'Needs player check' }
-    }
-    // Anchor saved but the queue call after it never landed (tab closed right
-    // after confirming). The identity step's "Tiếp tục phân tích" finishes it.
-    if (identity.status === 'confirmed' && !pass1Job) {
-      return { ...base, status: 'needs-identity', ready: true, resumeStage: 'identity', statusLabel: 'Needs player check' }
+    if (!pass1Job && !jobs.length) {
+      return { ...base, status: 'needs-start', ready: true, resumeStage: 'pass1', statusLabel: 'Tiếp tục tự động' }
     }
     const hasSelections = safeArray(selectionsResp?.selections).length > 0
     const needsReview = pass1Job?.status === 'done' && !hasSelections
@@ -610,18 +620,30 @@ export function buildRallySegments(sections, fps) {
       for (const seg of refined) {
         const startSeconds = Math.max(0, Number(seg.start_frame) / safeFps)
         const endSeconds = Number(seg.end_frame) / safeFps
-        const rawBallEnd = Number.isFinite(Number(seg?.ball_end_frame))
+        const rawBallEnd = seg?.ball_end_frame != null && Number.isFinite(Number(seg.ball_end_frame))
           ? Number(seg.ball_end_frame) / safeFps
           : endSeconds
-        const ballEndSeconds = Math.min(endSeconds, Math.max(startSeconds, rawBallEnd))
-        spans.push({ startSeconds, endSeconds, ballEndSeconds })
+        const displayEnd = seg?.trajectory_end_frame != null && Number.isFinite(Number(seg.trajectory_end_frame))
+          ? Number(seg.trajectory_end_frame) / safeFps : rawBallEnd
+        const ballEndSeconds = Math.min(endSeconds, Math.max(startSeconds, Math.min(rawBallEnd, displayEnd)))
+        const playerEnd = seg?.player_end_frame != null && Number.isFinite(Number(seg.player_end_frame))
+          ? Math.min(Number(seg.end_frame), Math.max(Number(seg.start_frame), Number(seg.player_end_frame)))
+          : Number(seg.end_frame)
+        spans.push({ startSeconds, endSeconds, ballEndSeconds, playerSpans: [{
+          startFrame: Math.max(0, Math.ceil(Number(seg.start_frame))), endFrame: Math.floor(playerEnd),
+        }], ballSpans: [{
+          startFrame: Math.max(0, Math.ceil(Number(seg.start_frame))),
+          endFrame: Math.floor(ballEndSeconds * safeFps + 1e-6),
+        }] })
       }
       continue
     }
     if (Number.isFinite(Number(section?.startFrame)) && Number.isFinite(Number(section?.endFrame))) {
       const startSeconds = Math.max(0, Number(section.startFrame) / safeFps - SEGMENT_PAD_S)
       const endSeconds = Number(section.endFrame) / safeFps + SEGMENT_PAD_S
-      if (endSeconds > startSeconds) spans.push({ startSeconds, endSeconds, ballEndSeconds: endSeconds })
+      if (endSeconds > startSeconds) spans.push({ startSeconds, endSeconds, ballEndSeconds: Number(section.endFrame) / safeFps,
+        playerSpans: [{ startFrame: Math.max(0, Math.ceil(Number(section.startFrame))), endFrame: Math.floor(Number(section.endFrame)) }],
+        ballSpans: [{ startFrame: Math.max(0, Math.ceil(Number(section.startFrame))), endFrame: Math.floor(Number(section.endFrame)) }] })
     }
   }
   spans.sort((a, b) => a.startSeconds - b.startSeconds)
@@ -630,6 +652,8 @@ export function buildRallySegments(sections, fps) {
     const last = merged[merged.length - 1]
     if (last && span.startSeconds <= last.endSeconds) {
       last.endSeconds = Math.max(last.endSeconds, span.endSeconds)
+      last.ballSpans.push(...span.ballSpans)
+      last.playerSpans.push(...span.playerSpans)
       last.ballEndSeconds = Math.max(
         last.ballEndSeconds ?? last.endSeconds,
         span.ballEndSeconds ?? span.endSeconds,

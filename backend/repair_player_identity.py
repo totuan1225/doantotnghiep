@@ -9,14 +9,17 @@ import sqlite3
 from pathlib import Path
 
 from app import db
-from app.identity_repair import fingerprint, publish, stage
+from app.identity_repair import fingerprint, publish, stage, stage_existing
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('video_id')
     parser.add_argument('--anchors', type=Path)
+    parser.add_argument('--existing-reference',action='store_true',help='Rebuild with the saved manual/automatic reference without creating a confirmation')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--recover-missing',action='store_true',help='Recover missing source-frame pose detections on the staged DB')
+    parser.add_argument('--pose-cache',type=Path,help='Reuse source-validated raw pose detections from a previous staged DB')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--publish', action='store_true')
     mode.add_argument('--rollback', action='store_true')
@@ -37,10 +40,17 @@ def main():
         publish(Path(db.DB_PATH), staged, args.video_id, manifest['source_fingerprint'])
         print('Published identity, contacts and coaching atomically. Reload the results page.')
     else:
+        if args.existing_reference:
+            if args.anchors is not None:
+                parser.error('--existing-reference cannot be combined with --anchors')
+            print(json.dumps(stage_existing(args.video_id,directory,recover_missing=args.recover_missing,
+                                            pose_cache_path=args.pose_cache),indent=2))
+            return
         if args.anchors is None:
-            parser.error('--anchors is required when staging')
+            parser.error('--anchors or --existing-reference is required when staging')
         anchors = json.loads(args.anchors.read_text(encoding='utf-8'))
-        print(json.dumps(stage(args.video_id, anchors, directory), indent=2))
+        print(json.dumps(stage(args.video_id, anchors, directory,recover_missing=args.recover_missing,
+                               pose_cache_path=args.pose_cache), indent=2))
 
 
 if __name__ == '__main__':

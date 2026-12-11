@@ -180,6 +180,7 @@ export default function ResultsScreen({ videoId, analysisResult, pass2Result, lo
             <VideoPreview previewUrl={videoUrl} localFile={localFile}
               previewKind={videoKind} playerRef={playerRef}
               skipSegments={onSourceTimeline ? skipSegments : null}
+              overlaySegments={onSourceTimeline ? skipSegments : []}
               overlayVideoId={onSourceTimeline ? videoId : null}
               overlayFps={fps}
               onTimeChange={setCurrentTime}

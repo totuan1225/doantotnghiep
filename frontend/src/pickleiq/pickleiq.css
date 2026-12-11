@@ -438,6 +438,11 @@
   transition: background 160ms ease, transform 160ms ease;
 }
 .pickleiq-video-overlay-toggle:hover { background: rgba(0, 0, 0, 0.85); transform: scale(1.03); }
+.pickleiq-video-overlay-toggle:disabled { opacity: .45; cursor: default; }
+@media (max-width: 600px) {
+  .pickleiq-video-controls-overlay { top: 6px; right: 6px; gap: 4px; }
+  .pickleiq-video-overlay-toggle { padding: 6px 8px; font-size: 10px; }
+}
 .pickleiq-video-fs-toggle {
   width: 28px;
   height: 28px;

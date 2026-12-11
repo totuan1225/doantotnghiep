@@ -60,3 +60,15 @@ def test_ratio_window_bounds_end_lag():
     # trailing-ratio flag must clear within (1 - ratio) * window of the drop
     max_lag = (1 - CFG.live_ratio) * CFG.ratio_window_s + 2 / HZ
     assert end_t <= 6 + max_lag
+
+
+def test_held_ball_barrier_cannot_be_merged_even_when_classifier_stays_high():
+    import numpy as np
+    from ..config import RefineConfig
+    from ..postprocess import postprocess
+    cfg=RefineConfig(feature_hz=15.)
+    p=np.full(240,.95)
+    barrier=np.zeros(len(p),bool);barrier[100:115]=True
+    segments,_=postprocess(p,cfg,barriers=barrier)
+    assert len(segments)==2
+    assert segments[0].end<=100 and segments[1].start>=115

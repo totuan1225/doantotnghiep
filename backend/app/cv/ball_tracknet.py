@@ -38,6 +38,26 @@ INPUT_W, INPUT_H = 512, 288
 DEFAULT_WEIGHTS = DATA_DIR / "models" / "tracknet_v2.pt"
 
 
+def far_court_search_roi(H, width: int, height: int):
+    """Source-pixel crop for a second, display-only small-ball search."""
+    import cv2
+    from .court import COURT_L, COURT_W
+    try:
+        points=np.array([[[0,0],[COURT_W,0],[COURT_W,COURT_L/2],[0,COURT_L/2]]],np.float32)
+        projected=cv2.perspectiveTransform(points,np.linalg.inv(np.asarray(H,dtype=float)))[0]
+        if not np.isfinite(projected).all():return None
+        scale=width/1920
+        x0=max(0,int(projected[:,0].min()-70*scale))
+        x1=min(width,int(projected[:,0].max()+70*scale))
+        # A lob can be above the far baseline in image space. Its projection
+        # onto the ground plane is not the ball's airborne court position.
+        y0=0
+        y1=min(height,int(projected[:,1].max()+80*scale))
+        return (x0,y0,x1,y1) if x1-x0>=32 and y1-y0>=32 else None
+    except (ValueError,TypeError,np.linalg.LinAlgError,cv2.error):
+        return None
+
+
 def weights_path() -> Path | None:
     if TRACKNET_WEIGHTS:                 # explicit override always wins
         p = Path(TRACKNET_WEIGHTS)
@@ -225,6 +245,29 @@ class TrackNetBall:
         log.info("TrackNet weights loaded from %s (%s%s)", path,
                  "openvino-gpu" if self._ov else f"torch-{self.device}",
                  "-fp16" if self._half else "")
+
+    def infer_roi_triplet(self, frames_bgr: list[np.ndarray], roi):
+        """Return a source-coordinate search hint; preserve the full-frame peak.
+
+        This does not supply a detector observation or ball diameter. The
+        image-motion recovery must independently validate every drawn centre.
+        """
+        if len(frames_bgr)!=3 or roi is None:return None
+        h,w=frames_bgr[-1].shape[:2]
+        x0,y0,x1,y1=roi
+        x0,y0=max(0,int(x0)),max(0,int(y0))
+        x1,y1=min(w,int(x1)),min(h,int(y1))
+        if x1-x0<16 or y1-y0<16:return None
+        previous=self.last_peak
+        try:
+            self.infer_triplet([frame[y0:y1,x0:x1] for frame in frames_bgr])
+            peak=self.last_peak
+            if peak and peak[2]>=.35:
+                return {'source':'tracknet_v2','x':round(peak[0]+x0,2),
+                        'y':round(peak[1]+y0,2),'confidence':round(peak[2],3),'region':'far_court'}
+        finally:
+            self.last_peak=previous
+        return None
 
     def infer_triplet(self, frames_bgr: list[np.ndarray]) -> tuple[float, float, float, float] | None:
         """frames_bgr: 3 consecutive frames, OLDEST FIRST; the prediction is

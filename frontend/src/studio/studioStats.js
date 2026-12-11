@@ -1,16 +1,7 @@
 import { formatTimestampLabel } from '../pickleiq/processingAdapter.js'
 
 export function computeCompositeScore(summary) {
-  if (!summary) return null
-  const rawFp = summary.forwardPressurePct
-  const rawFa = summary.finishingAbilityPct
-  const fp = rawFp !== null && rawFp !== undefined && rawFp !== '' && Number.isFinite(Number(rawFp))
-    ? Number(rawFp) : null
-  const fa = rawFa !== null && rawFa !== undefined && rawFa !== '' && Number.isFinite(Number(rawFa))
-    ? Number(rawFa) : null
-  if (fp !== null && fa !== null) return Math.round((fp + fa) / 2)
-  if (fp !== null) return Math.round(fp)
-  if (fa !== null) return Math.round(fa)
+  // Pressure and inferred point endings are not a calibrated skill scale.
   return null
 }
 

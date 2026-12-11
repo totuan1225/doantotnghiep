@@ -396,10 +396,25 @@ def score_serve(feats: Features, seg_start: float, seg_end: float,
         candidates.append((0.85 * bc[0], bc[1], bc[2], bc[3]))
     candidates.append((0.0, None, None, None))    # last resort: no contact evidence at all
 
-    best_fallback = None   # (comps, gate, contact_t) for the best NON-passing candidate
+    best_fallback = None   # components, gate, contact_t, pose coverage
     for contact, contact_t, server_y, _xy in candidates:
+        held = getattr(feats.td, 'held_by', None)
+        if contact_t is not None and held is not None:
+            index = int(np.clip(np.searchsorted(feats.native_t, contact_t), 0, len(held)-1))
+            if held[index] > 0:
+                continue  # also veto extrapolated ballistic contacts while held
         anchor = contact_t if contact_t is not None else seg_start
         flight, landing = _flight_and_landing(feats, anchor, server_y, cfg)
+        candidate_pre, candidate_pose = pre, pre_pose_coverage
+        if contact_t is not None:
+            # Formation from an earlier/later part of a merged window cannot
+            # compensate for a weak return/toss that merely resembles a serve.
+            # formation_held already contains the trailing setup hold period.
+            local = ((feats.native_t >= contact_t-cfg.serve_candidate_context_s)
+                     & (feats.native_t <= contact_t))
+            candidate_pre = float(feats.formation_held[local].max()) if local.any() else 0.0
+            candidate_pose = (float(feats.formation_pose_native[local].mean())
+                              if local.any() and len(feats.formation_pose_native) else 0.0)
 
         # -- rally evidence: sustained crossing rate inside the segment ------
         # Discounted by play DEPTH: a kitchen dinking drill also crosses the
@@ -418,25 +433,25 @@ def score_serve(feats: Features, seg_start: float, seg_end: float,
             deep_frac = float(np.mean(np.abs(y - NET_Y) > KITCHEN))
             rally_ev *= float(np.clip(deep_frac / 0.3, 0, 1))
 
-        comps = {"pre_serve": pre, "contact": contact, "flight": flight,
+        comps = {"pre_serve": candidate_pre, "contact": contact, "flight": flight,
                  "landing": landing, "rally_evidence": rally_ev}
         w = cfg.serve_weights
         score = sum(w[k] * comps[k] for k in w) / sum(w.values())
-        gate = _gate_decision(pre, contact, flight, landing, cfg)
+        gate = _gate_decision(candidate_pre, contact, flight, landing, cfg)
 
         if gate["pass_path"] is not None:
             return ServeGateResult(score=float(score), contact_t=contact_t,
                                    components=comps,
-                                   pre_serve_pose_coverage=pre_pose_coverage,
+                                   pre_serve_pose_coverage=candidate_pose,
                                    **gate)
         if best_fallback is None:
-            best_fallback = (comps, gate, contact_t)
+            best_fallback = (comps, gate, contact_t, candidate_pose)
 
     # No candidate's gate passed -- report the first (highest-quality direct,
     # else ballistic, else no-contact) candidate for diagnostics, score 0.
-    comps, gate, contact_t = best_fallback
+    comps, gate, contact_t, candidate_pose = best_fallback
     return ServeGateResult(score=0.0, contact_t=contact_t, components=comps,
-                           pre_serve_pose_coverage=pre_pose_coverage, **gate)
+                           pre_serve_pose_coverage=candidate_pose, **gate)
 
 
 def snap_end(feats: Features, seg_start: float, seg_end: float,

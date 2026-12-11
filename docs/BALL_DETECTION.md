@@ -1,5 +1,49 @@
 # Ball Detection — In-Depth Guide
 
+> 2026-12-09 / X.69 / DEC-0031: far-court search includes the image above the
+> baseline (ROI starts at y=0); ground homography is not airborne position.
+> White or slow far balls require four measured motion components. Cold far
+> candidates also require centre contrast against both adjacent frames and
+> must not belong to a large moving foreground component. Pose-rejected boxes
+> are search exclusions, without creating players. Two strong, agreeing full
+> and far model views may open a seeded image ROI; they never emit a point.
+> Missing world samples can no longer end a coherent observed flight early:
+> the display bound may extend within the accepted rally to measured flight
+> and a nearby confirmed terminal. A prior out bounce blocks retrieval tails.
+> Playback/player ranges, raw measurements, contacts and renderer gap/decay
+> rules are preserved. Source snapshots and per-frame review precede publishing
+> repaired visual cache; hidden/out-of-frame balls remain missing.
+
+> 2026-12-03 / BUG-0046: `ball_motion_search.py` reacquires a ball after three
+> consistent image components inside the calibrated court; brief missing images
+> are not emitted as observations. Seeded and search histories are independent.
+> Slow retrieval, outside-court, ambiguous and wrist-attached highlights cannot
+> cold-start flight. White components close to wrists require ball colour.
+> `ball_visual.source=motion_component_v3` stores image centres. `ball_search`
+> (full-frame TrackNetV2 peak plus optional far-court ROI alternates) only opens
+> a search area, never supplies an analytical observation. ROI reuses existing
+> weights when the normal detector is weak/rejected and preserves its peak.
+> Faster rendering steps are allowed only between verified v3 points in the
+> same track. Gap/segment/dead-ball guards and existing raw analytics remain.
+
+> Follow-up 2026-12-03: `ball_visual.source=motion_component_v2` is supported
+> even when `ball` is absent or fitted. Its centre comes from a moving bright
+> component in the current image, checked against both adjacent images and a
+> short temporal track; predictions only guide the search ROI. `segment` splits
+> reacquisitions and prevents lines joining different tracks. No analytical
+> coordinates or confidence values are fabricated. Historical measured edges
+> may fade for 0.45 s; the head is never extrapolated. `evt.terminal_evidence`
+> version 1 may explicitly reject a terminal interpretation without changing
+> the detector's event kind. See DEC-0019 and X.25/X.39 for scope and limitations.
+
+> 2026-12-03 / X.39: optional `ball_visual` holds an image-supported 2D display
+> centre (`status: observed`, `source: local_color_v1`, `x`, `y`), or
+> `status: uncertain` with no replacement coordinates. Manual points preserve
+> `source: manual`. This field never replaces analytical `ball`/`world`/`evt`.
+> Dense `interp` points and confidence-zero fits are not measured anchors.
+> Uncertain coarse points need three strong, moving, temporally coherent past
+> detections to support a dashed trace. The head is never drawn at a stale point.
+
 This document explains how the pickleball ball is detected, tracked, filtered, and
 turned into hit/bounce events, and — importantly for anyone **consuming the data** —
 what each output field means, where it comes from, and how much to trust it.
@@ -254,6 +298,10 @@ floor). The `in`/`out` call is derived from `court.in_court`.
 ---
 
 ## 10. File map
+
+X.39 / BUG-0045 (2026-12-03): `rallyanalysis/trajectory_display.py` tạo cutoff chỉ dành cho vệt bay từ quan sát terminal/đuôi sau landing có đủ bằng chứng; refined API xuất `trajectory_end_frame`. Không dùng vận tốc thấp đơn lẻ hoặc thiếu detection để kết luận rolling; fitted points không tạo bằng chứng. Không thay dữ liệu đo, contacts hoặc cắt clip. Ribbon người dùng là nét liền vàng hổ phách, uncertainty giảm opacity, vẫn giữ giới hạn gap/segment và không marker ngoại suy. Detector thiếu/nhầm landing có thể khiến đuôi chưa bị loại; đây không phải bộ phân loại ground/air 3D đã được huấn luyện.
+
+X.61 / BUG-0071/0072 (2026-12-08): strong observations propose a display terminal, while the complete bounded track must agree before it is accepted. Filtering out weak/fitted samples must not erase later net returns or an intervening hit and manufacture a double bounce. Full-track crossings also veto the rolling estimator. Weak/fitted coordinates can prevent a cut but never create a measured point or new cutoff. Playback/player/contact bounds remain separate; an audited point end is stored through the existing `analysis_review` mechanism. In videopick7 phase7 this prevents a false cut at3974 during live play; the reviewed serve-to-point interval is3834–4158. Existing stored observations after3974 become visible again without changing raw ball/visual/pose data. Remaining detector/occlusion gaps are still gaps.
 
 | File | Responsibility |
 |---|---|

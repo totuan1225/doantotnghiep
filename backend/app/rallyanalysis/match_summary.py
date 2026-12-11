@@ -1,4 +1,4 @@
-"""Match-level scoreboard and tactical summary (X.13).
+"""Evidence-based public statistics and legacy diagnostic estimates.
 
 Read-only aggregation over analyzable active rallies (`readiness.get_analyzable_rallies`),
 Pass 2 overlays (`world` ball track, `evt` bounces/hits, player `cxy` court positions),
@@ -8,19 +8,21 @@ and `contact_events`. Computes real match metrics without any LLM calls or persi
 - Match duration and main player distance covered in court meters
 - Forward Pressure (%) and Finishing Ability (%)
 
-Degrades honestly to `None` on sparse clips where ball trajectories or court
-projections are missing, rather than fabricating placeholder values.
+The public get_match_summary path uses metric_evidence: unknown is not zero,
+processing complete is not metric verification, and wrist/crossing estimates
+do not establish a total shot count. compute_match_summary is retained only for
+diagnostics and legacy pure tests, not the API/export path (X.72).
 """
 from __future__ import annotations
 
 import math
+import numpy as np
 
 from .. import db
 from ..cv import overlays
 from ..cv.court import COURT_L, COURT_W, KITCHEN, NET_Y
 from . import active_play
-from .coaching import merge_singles_players
-from .readiness import default_overlay_source, get_analyzable_rallies
+from .readiness import default_overlay_source, get_analyzable_rallies, _get_rallies
 from .report_stats import forward_momentum_series
 from .shot_context import position_samples as _position_samples
 
@@ -66,7 +68,8 @@ def _count_rally_shots(
     rally_contacts: list[dict],
     fps: float,
 ) -> int:
-    """Count distinct shots in a rally using net crossings (+ terminal hit) or contact clusters."""
+    """Diagnostic estimate only, never a verified public shot total."""
+    active_sub = [e for e in active_sub if e.get('obs') is not False and not e.get('interp')]
     raw_cross, _ = active_play._confirmed_net_crossings(active_sub, fps)
     cross = _debounced_crossings(raw_cross, fps)
     if cross:
@@ -127,6 +130,35 @@ def _approach_source_side(
     return None
 
 
+def _event_side(ev: dict, f: int, w_pts: list[tuple[int, float, float]]) -> str | None:
+    side = ev.get("side")
+    if side in ("near", "far"):
+        return side
+    w_before = next((p for p in reversed(w_pts) if p[0] <= f), None)
+    if w_before is not None:
+        return "near" if w_before[2] >= NET_Y else "far"
+    return None
+
+
+def _resolve_bounce_outcome(
+    evts: list[tuple[int, dict]],
+    f: int,
+    ev: dict,
+    w_pts: list[tuple[int, float, float]],
+    prior_win_f: int,
+    dead_f: int | None,
+) -> tuple[str | None, str, int | None] | None:
+    side = _event_side(ev, f, w_pts)
+    if side not in ("near", "far"):
+        return None
+    opp = _opposite_side(side)
+    if ev.get("in") is False:
+        if _has_prior_in_bounce(evts, f, side, prior_win_f):
+            return opp, "winner_in_then_out", dead_f
+        return side, "opponent_out", dead_f
+    return opp, "double_bounce_winner", dead_f
+
+
 def infer_rally_outcome(
     sub: list[dict],
     start_frame: int,
@@ -134,6 +166,7 @@ def infer_rally_outcome(
     fps: float,
 ) -> tuple[str | None, str, int | None]:
     """Infer winning side ('far' | 'near' | None), outcome reason, and dead frame."""
+    sub = [e for e in sub if e.get('obs') is not False and not e.get('interp')]
     safe_fps = float(fps) if fps and fps > 0 else 30.0
     dead_f = active_play.find_rally_dead_frame(sub, start_frame, end_frame, safe_fps)
     cut_f = dead_f if dead_f is not None else end_frame
@@ -163,34 +196,42 @@ def infer_rally_outcome(
         for f, ev in evts:
             if abs(f - dead_f) > 4 or ev.get("kind") != "bounce":
                 continue
-            side = ev.get("side")
-            if side not in ("near", "far"):
-                w_before = next((p for p in reversed(w_pts) if p[0] <= f), None)
-                side = ("near" if w_before[2] >= NET_Y else "far") if w_before else None
-            if side not in ("near", "far"):
+            resolved = _resolve_bounce_outcome(evts, f, ev, w_pts, prior_win_f, dead_f)
+            if resolved is not None:
+                return resolved
+
+        # 2. Expanded window: last bounce within 0.4s before dead_f (tracker lag).
+        lag_f = int(round(0.4 * safe_fps))
+        for f, ev in reversed(evts):
+            if ev.get("kind") != "bounce":
                 continue
-            opp = _opposite_side(side)
-            if ev.get("in") is False:
-                if _has_prior_in_bounce(evts, f, side, prior_win_f):
-                    return opp, "winner_in_then_out", dead_f
-                return side, "opponent_out", dead_f
-            return opp, "double_bounce_winner", dead_f
+            if dead_f - lag_f <= f <= dead_f + 4:
+                resolved = _resolve_bounce_outcome(evts, f, ev, w_pts, prior_win_f, dead_f)
+                if resolved is not None:
+                    return resolved
 
-    # 2. Fallback from the final confirmed ball position in court coordinates.
-    if w_pts:
-        f_last, lx, ly = w_pts[-1]
-        side = "near" if ly >= NET_Y else "far"
-        opp = _opposite_side(side)
-        in_court = (-0.2 <= lx <= COURT_W + 0.2) and (-0.2 <= ly <= COURT_L + 0.2)
-        if not in_court:
-            if _has_prior_in_bounce(evts, f_last, side, prior_win_f, inclusive=True):
-                return opp, "winner_exit", dead_f
-            src = _approach_source_side(w_pts, f_last, safe_fps)
-            if src == opp or src is None:
-                return side, "opponent_exit_out", dead_f
-            return opp, "self_exit_error", dead_f
-        return opp, "in_court_dead_winner", dead_f
+    # 3. Explicit terminal fault/out/net event near dead_f or end_frame.
+    anchor_f = dead_f if dead_f is not None else end_frame
+    term_win_f = int(round(0.5 * safe_fps))
+    for f, ev in reversed(evts):
+        kind = ev.get("kind")
+        if kind in ("out", "net", "fault") and anchor_f - term_win_f <= f <= anchor_f + 4:
+            side = _event_side(ev, f, w_pts)
+            if side in ("near", "far"):
+                return _opposite_side(side), f"opponent_{kind}", dead_f
 
+    # 4. If dead_f was not detected, still accept a clear out-of-bounds bounce
+    # within the final 1.0s of the rally.
+    if dead_f is None:
+        tail_win_f = int(round(1.0 * safe_fps))
+        for f, ev in reversed(evts):
+            if ev.get("kind") == "bounce" and ev.get("in") is False and f >= end_frame - tail_win_f:
+                resolved = _resolve_bounce_outcome(evts, f, ev, w_pts, prior_win_f, dead_f)
+                if resolved is not None:
+                    return resolved
+
+    # The final position can be an occlusion, an airborne exit or a carried
+    # ball. None proves a point outcome; preserve unknown without a terminal.
     return None, "undetermined", dead_f
 
 
@@ -465,47 +506,65 @@ def get_match_summary(
     rally_source: str | None = None,
     overlay_source: str | None = None,
 ) -> dict:
-    """Fetch analyzable rallies, Pass 2 overlays, and contacts to build the match summary."""
+    """Public statistics: canonical spans and explicit measurement evidence."""
     overlay_source = overlay_source or rally_source or default_overlay_source(video_id)
     reader = overlays.OverlayReader(video_id, overlay_source)
-    rallies = get_analyzable_rallies(
+    analyzable = get_analyzable_rallies(
         video_id, rally_source=rally_source, overlay_source=overlay_source, reader=reader
     )
-    ready_rally_ids = {r["id"] for r in rallies}
+    ready_ids = {r['id'] for r in analyzable}
+    rallies = _get_rallies(video_id, overlay_source=overlay_source, reader=reader) if rally_source is None else analyzable
 
     with db.connect() as con:
         vrow = con.execute(
-            "SELECT fps, frame_count, match_type FROM videos WHERE id=?", (video_id,)
+            "SELECT * FROM videos WHERE id=?", (video_id,)
         ).fetchone()
-        contacts = db.rows_to_dicts(
-            con.execute(
-                "SELECT * FROM contact_events WHERE video_id=? ORDER BY frame_idx",
-                (video_id,),
-            ).fetchall()
-        )
 
     fps = float(vrow["fps"]) if vrow and vrow["fps"] else 30.0
     frame_count = int(vrow["frame_count"]) if vrow and vrow["frame_count"] else 0
     match_type = vrow["match_type"] if vrow else None
-    contacts = [c for c in contacts if c["rally_id"] in ready_rally_ids]
-    contacts = merge_singles_players(contacts, match_type)
 
     overlays_by_rally: dict[str, list[dict]] = {}
     for r in rallies:
         overlays_by_rally[str(r["id"])] = reader.read_range(
             int(r["start_frame"]), int(r["end_frame"])
-        )
+        ) if r['id'] in ready_ids else []
 
-    summary = compute_match_summary(
-        video_id=video_id,
-        rallies=rallies,
-        overlays_by_rally=overlays_by_rally,
-        contacts=contacts,
-        fps=fps,
-        frame_count=frame_count,
-        match_type=match_type,
-    )
-    summary.pop("_has_motion_series", None)
+    from .metric_evidence import canonical_context, calibration_quality, compute_evidence_summary
+    from ..refine.io_loaders import load_homography
+    video = dict(vrow) if vrow else dict(id=video_id, fps=fps, frame_count=frame_count, match_type=match_type)
+    entries = sorted({e['f']:e for sub in overlays_by_rally.values() for e in sub}.values(), key=lambda e:e['f'])
+    cutoffs, terminals = canonical_context(video_id, rallies, entries, fps, reader=reader)
+    try:
+        matrix = load_homography(video_id)
+    except (ValueError, TypeError):
+        matrix = None
+    calibration = calibration_quality(video, matrix)
+    if calibration.get('status')=='passed':
+        from .image_terminals import far_net_dead_roll
+        from ..refine.phase_geometry import geometry_for_video
+        net=geometry_for_video(video,np.asarray(calibration.get('homography',matrix)))
+        for rally in rallies:
+            proof=far_net_dead_roll(overlays_by_rally.get(rally['id'],[]),rally['start_frame'],
+                                    cutoffs[rally['id']],fps,net)
+            if proof is not None:
+                terminals.append(proof)
+    source=reader.read_range(0,max([r['end_frame'] for r in rallies]+[0]))
+    summary = compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, terminals, calibration,stroke_source=source)
+    summary['processed_rallies'] = len(analyzable)
+    from ..cv.overlays import OverlayReader
+    from .rally_coverage import audit_rally_coverage
+    pass1_entries = OverlayReader(video_id, 'pass1').read_range(0, max(0, frame_count - 1))
+    checked_homography = calibration.get('homography') if calibration.get('status') == 'passed' else None
+    coverage = audit_rally_coverage(rallies, pass1_entries, frame_count, fps,
+                                    homography=checked_homography)
+    summary['rally_coverage'] = coverage
+    summary['metric_quality']['outcomes']['rally_coverage'] = coverage['status']
+    # A complete-looking winner list is not a final match score until the
+    # full-video Pass 1 timeline has been checked for omitted rallies.
+    score = summary.get('pickleball_score')
+    if score and score.get('status') == 'verified':
+        score['status'] = 'needs_review'
     return summary
 
 

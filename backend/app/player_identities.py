@@ -21,6 +21,9 @@ def get_confirmation(video_id: str) -> dict | None:
 def require_confirmation(video_id: str) -> None:
     confirmation = get_confirmation(video_id)
     if confirmation and confirmation["status"] != "confirmed":
+        from .auto_player_profiles import get
+        if get(video_id) is not None:
+            return
         raise HTTPException(409, "Hãy xác nhận danh tính P1–P4 trước khi phân tích clip.")
 
 

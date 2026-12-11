@@ -86,6 +86,9 @@ class TrackingData:
     player_kp: dict = field(default_factory=dict)  # slot -> [N,17,2] full-res image px
                                              # COCO pose keypoints, NaN where undetected
                                              # (see cv/players.py PoseTracker)
+    held_by: np.ndarray | None = None         # positive image evidence, 0 = unknown
+    observed_px: np.ndarray | None = None     # measured image centres, excludes fitted samples
+    net_geometry: dict | None = None
 
     @property
     def n(self) -> int:
@@ -192,12 +195,29 @@ def load_tracking(video_id: str, f0: int, f1: int,
         ball_px=np.full((n, 2), np.nan),
         player_box={},
         H=H,
+        held_by=np.zeros(n,dtype=np.int32),
+        observed_px=np.full((n,2),np.nan),
     )
     for e in overlays.read_range(video_id, "pass2", f0, f1):
         i = e["f"] - f0
         td.present[i] = True
         td.pspeed[i] = float(e.get("pspeed") or 0.0)
         ball = e.get("ball")
+        visual=e.get('ball_visual') or {}
+        if (visual.get('status')=='observed'
+                and all(isinstance(visual.get(k),(int,float)) and np.isfinite(visual[k]) for k in ('x','y'))):
+            td.observed_px[i]=[visual['x'],visual['y']]
+        elif (ball and len(ball)>3 and ball[3] is not None and ball[3]>=.65
+              and e.get('obs') is not False and not e.get('interp')):
+            td.observed_px[i]=ball[:2]
+        hint=e.get('phase_hint') or {}
+        if (hint.get('version')==1 and hint.get('source')=='hand_colour_v1'
+                and hint.get('kind')=='ball_held' and type(hint.get('player_id')) is int
+                and hint['player_id'] > 0
+                and type(hint.get('start_frame')) is int and f0<=e['f']<=f1
+                and 0<=e['f']-hint['start_frame']<=fps):
+            lo=max(0,hint['start_frame']-f0)
+            td.held_by[lo:i+1]=hint['player_id']
         if ball is not None:
             td.ball_px[i] = ball[:2]
             if H is not None:
@@ -234,8 +254,11 @@ def load_tracking(video_id: str, f0: int, f1: int,
             (td.bounce if evt.get("kind") == "bounce" else td.hit)[i] = True
             td.evt_xy[i] = (evt.get("cx", np.nan), evt.get("cy", np.nan))
 
-    if reconstruct_3d and H is not None:
+    if H is not None:
         vid_row = vid_row or load_video(video_id)
+        from .phase_geometry import geometry_for_video
+        td.net_geometry=geometry_for_video(vid_row,H)
+    if reconstruct_3d and H is not None:
         if vid_row.get("width") and vid_row.get("height"):
             from ..cv.court import CameraModel
             from . import ballistic

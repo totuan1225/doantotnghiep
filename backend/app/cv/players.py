@@ -1,10 +1,9 @@
 """Player detection / tracking / team + number assignment.
 
-YOLO11-pose (ultralytics, weights auto-download on first run) + the built-in
-ByteTrack tracker for persistent IDs. Team = side of the net from the
-homography. Official player numbers are assigned at serve time, when players
-are stationary and well separated: near side left->right = 1,2; far side
-left->right = 3,4 (singles: 1 near, 2 far).
+YOLO11-pose observations plus per-sequence ByteTrack association. Raw boxes
+remain visible before track confirmation; a calibrated far-court crop can
+recover small players. Official numbers belong to the match-long identity
+tracker and never change at a later serve.
 """
 from __future__ import annotations
 
@@ -12,12 +11,13 @@ import logging
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 from . import court
-from .exclusions import in_excluded
 from .identity import PlayerIdentityTracker
+from .pose_observations import ObservationAssociator, PlayerContinuation, decode, far_roi, same_detection, placement
 from ..config import DATA_DIR, POSE_MODEL, HW_PRECISION, HW_OPENVINO_ENABLED
 from .device import ultralytics_device
 
@@ -120,6 +120,10 @@ class PlayerObs:
     # confidence) should treat this frame's slot as uncertain rather than
     # authoritative. See identity.py's _match/AMBIGUITY_MARGIN.
     identity_ambiguous: bool = False
+    detection_confidence: float | None = None
+    observation_source: str = 'full_frame'
+    identity_source: str | None = None
+    participant: bool | None = None  # False: rejected by a closed match roster.
 
 
 class PoseTracker:
@@ -127,7 +131,7 @@ class PoseTracker:
 
     `track_sequence=True` (Pass 2): frames are consecutive, so ByteTrack runs
     and gives stable IDs for player-number assignment. The tracker is RESET on
-    the first frame of this instance (persist=False) so the module-global model
+    the first frame of this instance so the model
     never leaks ByteTrack state across windows/passes — that leak wedged
     tracking mid-clip and made detection stop returning players.
 
@@ -137,7 +141,8 @@ class PoseTracker:
 
     def __init__(self, H: np.ndarray | None, track_sequence: bool = True,
                  conf: float = 0.25, imgsz: int = 640,
-                 model_name: str | None = None, max_per_team: int = 2):
+                 model_name: str | None = None, max_per_team: int = 2,
+                 recover_missing: bool | None = None, fps: float = 30.):
         self.H = H
         self._device_ok = True
         # Official numbers now ride on match-stable identity slots (see identity.py),
@@ -151,9 +156,13 @@ class PoseTracker:
         self._track_sequence = track_sequence
         self._conf = float(conf)
         self._imgsz = int(imgsz)
-        self._started = False
         self._frame_no = 0  # monotonic frame counter for the identity tracker
         self._syn = -1  # synthetic ids for detections ByteTrack hasn't confirmed
+        self._max_per_team = max_per_team
+        self._recover_missing = track_sequence if recover_missing is None else recover_missing
+        self._association = ObservationAssociator()
+        self.continuation = PlayerContinuation(fps)
+        self.last_diagnostics = {}
         # Prefer the OpenVINO GPU model (~6x faster on the Arc iGPU); fall back to
         # the torch weights if OpenVINO/GPU isn't available. Either way this is a
         # FRESH per-tracker instance -> own ByteTrack state (see _build_model).
@@ -169,101 +178,124 @@ class PoseTracker:
             self._device = ultralytics_device()
             self._half = HW_PRECISION == "fp16" and self._device != "cpu"
 
-    def update(self, frame: np.ndarray, *, frame_idx: int | None = None) -> list[PlayerObs]:
-        model = self._model
-        # persist=False on the first frame re-inits ByteTrack for THIS sequence;
-        # Pass 1 keeps resetting (sparse), Pass 2 then persists for stable IDs.
-        persist = self._track_sequence and self._started
-        self._started = True
-        kwargs = dict(persist=persist, tracker=_BYTETRACK_YAML, classes=[0],
-                      conf=self._conf, imgsz=self._imgsz, verbose=False)
+    def update(self, frame: np.ndarray, *, frame_idx: int | None = None,
+               assign_identity: bool = True) -> list[PlayerObs]:
+        # Keep raw detections before ByteTrack. Ultralytics .track() can return
+        # result[idx] containing only activated tracks and hide a visible player.
+        result = self._predict(frame, self._imgsz)
+        detections = decode(result)
+        h_px,w_px = frame.shape[:2]
+        source_frame = self._frame_no if frame_idx is None else frame_idx
+        if self._track_sequence and assign_identity and hasattr(self.identity,'observe_orientation'):
+            roster=[]
+            for d in detections:
+                foot,xy,team,reason=placement(d,self.H,w_px,h_px)
+                if not reason:
+                    roster.append(SimpleNamespace(box=d.box,court_xy=xy,team=team,keypoints=d.keypoints))
+            self.identity.observe_orientation(frame,roster,source_frame)
+        if self._track_sequence or not assign_identity:
+            matches = self.continuation.matches(detections,frame,source_frame)
+        else:
+            matches = {}
+        accepted = []
+        continued = {}
+        rejected = []
+        def keep(candidates,merge=False,links=None):
+            for i,d in enumerate(candidates):
+                pid = (links or {}).get(i)
+                foot,xy,team,reason = placement(d,self.H,w_px,h_px,continuing=pid is not None)
+                if hasattr(self.identity,'resolve_team') and xy is not None:
+                    team=self.identity.resolve_team(SimpleNamespace(box=d.box,court_xy=xy,team=team),source_frame)
+                if reason:
+                    rejected.append({'box':d.box,'reason':reason,'source':d.source})
+                elif (hasattr(self.identity,'is_candidate') and xy is not None
+                      and not self.identity.is_candidate(SimpleNamespace(box=d.box,court_xy=xy,team=team),source_frame)):
+                    rejected.append({'box':d.box,'reason':'outside_roster','source':d.source})
+                elif merge and any(same_detection(d.box,other[0].box) for other in accepted):
+                    rejected.append({'box':d.box,'reason':'duplicate','source':d.source})
+                elif merge and len(accepted) >= 2*self._max_per_team:
+                    rejected.append({'box':d.box,'reason':'capacity','source':d.source})
+                else:
+                    if pid is not None:
+                        continued[len(accepted)] = pid
+                    accepted.append((d,foot,xy,team))
+        keep(detections,links=matches)
+        roi = None
+        if self._recover_missing and sum(team=='far' for _,_,_,team in accepted) < self._max_per_team:
+            roi = far_roi(self.H,w_px,h_px)
+            if roi is not None:
+                x1,y1,x2,y2 = roi
+                recovered = self._predict(frame[y1:y2,x1:x2],min(1280,self._imgsz))
+                keep(decode(recovered,(x1,y1),'far_roi'),merge=True)
+        player_rois = []
+        if self._recover_missing and (self._track_sequence or not assign_identity) and len(accepted) < 2*self._max_per_team:
+            for old_box, crop in self.continuation.recovery_rois(w_px,h_px,source_frame):
+                if any(same_detection(old_box,d.box) for d,_,_,_ in accepted):
+                    continue
+                x1,y1,x2,y2 = crop
+                recovered = decode(self._predict(frame[y1:y2,x1:x2],min(1280,self._imgsz)),
+                                   (x1,y1),'player_roi')
+                # Compare against ALL observations to avoid assigning a missing
+                # person's membership to a second crop of somebody already seen.
+                pool = [d for d,_,_,_ in accepted] + recovered
+                links = self.continuation.matches(pool,frame,source_frame)
+                offset = len(accepted)
+                linked = [(d,links[offset+i]) for i,d in enumerate(recovered) if offset+i in links]
+                keep([d for d,_ in linked],merge=True,links={i:pid for i,(_,pid) in enumerate(linked)})
+                player_rois.append(crop)
+        ids = self._track_ids(accepted,frame)
+        out = [PlayerObs(track_id=int(tid), box=d.box, foot_xy=foot, court_xy=xy, team=team,
+                         keypoints=d.keypoints, kp_conf=d.kp_conf,
+                         detection_confidence=d.confidence, observation_source=d.source)
+               for tid,(d,foot,xy,team) in zip(ids,accepted)]
+        self.last_diagnostics = {'raw':len(detections),'accepted':len(out),'roi':roi,
+                                 'player_rois':player_rois, 'continued':len(continued),
+                                 'rejected':rejected,'unconfirmed':int(sum(i<0 for i in ids))}
+        if self._track_sequence and assign_identity:
+            self.identity.assign(frame,out,self._frame_no if frame_idx is None else frame_idx)
+            self.continuation.observe(frame,out,source_frame,continued)
+            out = [o for o in out if o.participant is not False]
+        self._frame_no += 1
+        return out
+
+    def _predict(self, image, imgsz):
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+        precision_key = 'quantize' if 'quantize' in DEFAULT_CFG_DICT else 'half'
+        use_half = self._half and self._device_ok
+        precision = {precision_key:(16 if use_half else None) if precision_key=='quantize' else use_half}
+        kwargs = dict(classes=[0],conf=self._conf,imgsz=imgsz,verbose=False)
         try:
-            res = model.track(frame, device=self._device if self._device_ok else "cpu",
-                              half=self._half, **kwargs)
+            res = self._model.predict(image,device=self._device if self._device_ok else 'cpu',
+                                      **precision,**kwargs)
         except Exception:
             if self._device_ok and self._device not in ("cpu",):
                 log.warning("tracker failed on %s, falling back to CPU", self._device)
                 self._device_ok = False
-                res = model.track(frame, device="cpu", half=False, **kwargs)
+                precision[precision_key] = None if precision_key=='quantize' else False
+                res = self._model.predict(image,device='cpu',**precision,**kwargs)
             else:
                 raise
-        out: list[PlayerObs] = []
-        r = res[0]
-        if r.boxes is None or len(r.boxes) == 0:
-            return out
-        boxes = r.boxes.xyxy.cpu().numpy()
-        if r.boxes.id is not None:
-            ids = r.boxes.id.cpu().numpy().astype(int)
-        else:
-            # ByteTrack returns id=None for tentative (unconfirmed) tracks and
-            # whenever it loses lock. The old code returned [] here, silently
-            # discarding perfectly visible players — that is the root cause of
-            # 'far side players never detected' (sparse Pass 1 spot checks never
-            # confirm a track) and 'detection stopped at ~frame 2900' (the shared
-            # tracker wedged and stopped confirming for the rest of the clip).
-            # Keep the detections; give them synthetic negative ids.
-            ids = np.array([self._syn - i for i in range(len(boxes))], dtype=int)
-            self._syn -= len(boxes)
-        kpts = r.keypoints.xy.cpu().numpy() if r.keypoints is not None else None
-        kconf = (r.keypoints.conf.cpu().numpy()
-                 if r.keypoints is not None and r.keypoints.conf is not None else None)
-        h_px, w_px = frame.shape[:2]
-        for i, tid in enumerate(ids):
-            x1, y1, x2, y2 = boxes[i].tolist()
-            # Drop detections in the fixed camera's exclusion zones (neighbouring
-            # courts / spectators / fence-line people in the background corners).
-            # Box centre is the test point — stable, and always well clear of the
-            # zones for real on-court players (see cv/exclusions.py).
-            if in_excluded((x1 + x2) / 2, (y1 + y2) / 2, w_px, h_px):
-                continue
-            # Ground contact: mean of ankle keypoints when confident, else
-            # bottom-centre of the box.
-            foot = ((x1 + x2) / 2, y2)
-            if kpts is not None and len(kpts[i]) >= 17:
-                ankles = kpts[i][15:17]
-                if np.all(ankles > 0):
-                    foot = (float(ankles[:, 0].mean()), float(ankles[:, 1].mean()))
-            court_xy = None
-            team = None
-            if self.H is not None:
-                cxy = court.img_to_court(self.H, np.array([foot]))[0]
-                # Keep a small sideline tolerance for a player reaching for a
-                # wide ball, but reject people sitting in the benches. The old
-                # 1 m margin projected spectators by the right sideline onto
-                # the court and let them receive P1/P2 identities.
-                side_margin_m = 0.45
-                if (-side_margin_m <= cxy[0] <= court.COURT_W + side_margin_m
-                        and -1.8 <= cxy[1] <= court.COURT_L + 2.2):
-                    court_xy = (float(cxy[0]), float(cxy[1]))
-                    team = court.side_of_net(cxy[1])
-                else:
-                    continue
-            out.append(PlayerObs(
-                track_id=int(tid), box=(x1, y1, x2, y2), foot_xy=foot,
-                court_xy=court_xy, team=team,
-                keypoints=kpts[i].tolist() if kpts is not None else [],
-                kp_conf=kconf[i].tolist() if kconf is not None else [],
-            ))
-        # Match-stable identity: assign each detection to a persistent per-team
-        # slot (appearance + court position) and stamp its slot + official number.
-        # Only for consecutive-frame Pass 2 sequences; Pass 1 spot checks are
-        # sparse and never use numbers, so we skip the work there.
-        if self._track_sequence:
-            self.identity.assign(frame, out, self._frame_no if frame_idx is None else frame_idx)
-            self._frame_no += 1
-        return out
+        return res[0]
+
+    def _track_ids(self, accepted, frame):
+        ids = np.arange(self._syn,self._syn-len(accepted),-1,dtype=int)
+        self._syn -= len(accepted)
+        if not self._track_sequence:
+            return ids
+        return self._association.assign([d for d,_,_,_ in accepted],frame)
 
     def new_sequence(self) -> None:
         """Start a fresh tracking sequence for the next Pass 2 window WITHOUT
         rebuilding the model. The next update() re-inits ByteTrack via
-        persist=False (see update), exactly as a brand-new instance would, so
+        a fresh ByteTrack instance, exactly as a brand-new sequence would, so
         IDs/numbers don't leak between windows — but the OpenVINO-compiled model
         is kept, avoiding a ~5 s GPU recompile per window. The isolation that the
         per-instance-model rule protects is still intact: each run owns its own
         PoseTracker; nothing is shared across passes/jobs (that sharing was the
         old mid-clip wedging bug), only across one run's sequential windows."""
-        self._started = False
         self._syn = -1
+        self._association = ObservationAssociator()
+        self.continuation = PlayerContinuation(self.continuation.fps)
         # Identity slots PERSIST across windows so a player keeps the same number
         # for the whole match; we only forget last positions (they walk around
         # between rallies) so the window re-acquires on appearance. See identity.py.

@@ -31,7 +31,7 @@ export const api = {
   login: async (body) => { const r = await authFetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const data = await j(r); authToken.set(data.access_token); return data.user },
   me: () => authFetch('/api/auth/me').then(j),
   logout: async () => { try { await authFetch('/api/auth/logout', { method: 'POST' }) } finally { authToken.clear() } },
-  uploadVideo: (file, matchType, onProgress, { signal, confirmPlayers = false } = {}) =>
+  uploadVideo: (file, matchType, onProgress, { signal, confirmPlayers = false, automaticPlayers = false } = {}) =>
     new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       const form = new FormData()
@@ -40,6 +40,7 @@ export const api = {
       // Studio's pre-analysis P1–P4 confirmation flow: the backend stores a
       // 'pending' row and does NOT queue Pass 1 until the user confirms.
       if (confirmPlayers) form.append('confirm_players', 'true')
+      if (automaticPlayers) form.append('automatic_players', 'true')
       xhr.open('POST', '/api/videos')
       const token = authToken.get()
       if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
@@ -58,6 +59,7 @@ export const api = {
   listVideos: () => authFetch('/api/videos').then(j),
   deleteVideo: (id) => authFetch(`/api/videos/${id}`, { method: 'DELETE' }).then(j),
   getVideo: (id, options) => authFetch(`/api/videos/${id}`, options).then(j),
+  startAutomatic: (id, options = {}) => authFetch(`/api/videos/${id}/start-automatic`, { ...options, method: 'POST' }).then(j),
   updateVideo: (id, body, options = {}) =>
     authFetch(`/api/videos/${id}`, {
       ...options, method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -65,6 +67,8 @@ export const api = {
   reprocess: (id, which) => authFetch(`/api/videos/${id}/reprocess?which=${which}`, { method: 'POST' }).then(j),
   getPlayerIdentities: (id, options) =>
     authFetch(`/api/videos/${id}/player-identities`, options).then(j),
+  suggestMatchType: (id, options) =>
+    authFetch(`/api/videos/${id}/match-type-suggestion`, options).then(j),
   confirmPlayerIdentities: (id, body) =>
     authFetch(`/api/videos/${id}/player-identities`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -110,6 +114,9 @@ export const api = {
 
   getOverlays: (id, source, start, end) =>
     authFetch(`/api/videos/${id}/overlays?source=${source}&start=${start}&end=${end}`).then(j),
+
+  getPlayerHeatmap: (id, range = null, signal) =>
+    authFetch(`/api/videos/${id}/player-heatmap${range ? `?start_frame=${range.start}&end_frame=${range.end}` : ''}`, { signal }).then(j),
 
   referencePoints: () => authFetch('/api/calibration/reference_points').then(j),
   getCalibration: (videoId) =>

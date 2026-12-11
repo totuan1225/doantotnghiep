@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { findActiveRallySegment, resolveRallySkipTarget, SEGMENT_BOUNDARY_EPS_S } from '../processingAdapter.js'
-import { drawBall, drawPlayers, ensureChunks, entryAt, layoutCanvas, newCache } from '../../overlayDraw.js'
+import { ballFrameBounds, playerFrameBounds, ballTrailOptions, drawBall, drawPlayers, ensureChunks, entryAt, layoutCanvas, newCache } from '../../overlayDraw.js'
+import { sourceFrame, videoFrameClock } from '../../videoFrameClock.js'
 
 export default function VideoPreview({ previewUrl, localFile, previewKind, playerRef,
-  skipSegments = null, overlayVideoId = null, overlayFps = 30,
+  skipSegments = null, overlaySegments = null, overlayVideoId = null, overlayFps = 30,
   onTimeChange = null, onDurationChange = null,
   showControls = true, playbackRate = 1, onPlayingChange = null,
-  hideCaption = false, className = '' }) {
+  hideCaption = false, className = '', renderFullscreenControls = null,
+  seekInteractionRef = null, onMutedChange = null }) {
   const [localUrl, setLocalUrl] = useState(null)
   const videoUrl = previewUrl || localUrl
   const figureRef = useRef(null)
@@ -14,6 +16,8 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
   const canvasRef = useRef(null)
   const skipSegmentsRef = useRef(skipSegments)
   skipSegmentsRef.current = skipSegments
+  const overlaySegmentsRef = useRef(overlaySegments)
+  overlaySegmentsRef.current = overlaySegments
   const onTimeChangeRef = useRef(onTimeChange)
   onTimeChangeRef.current = onTimeChange
   const onDurationChangeRef = useRef(onDurationChange)
@@ -23,6 +27,9 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
   const lastSkipRef = useRef({ target: null, at: 0 })
   const applyRallySkipRef = useRef(null)
   const [showOverlay, setShowOverlay] = useState(true)
+  const [showBall, setShowBall] = useState(true)
+  const showBallRef = useRef(showBall)
+  showBallRef.current = showBall
   const [isFs, setIsFs] = useState(false)
   const [mediaError, setMediaError] = useState('')
   const [isBuffering, setIsBuffering] = useState(false)
@@ -60,6 +67,8 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
     const cache = newCache()
     const boxRef = { current: '' }
     const fps = overlayFps || 30
+    const ballOptions = ballTrailOptions(fps)
+    const clock = videoFrameClock(internalRef.current)
     let raf
     const tick = () => {
       raf = requestAnimationFrame(tick)
@@ -88,24 +97,30 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
           return
         }
       }
-      const frame = Math.round(v.currentTime * fps)
-      ensureChunks(cache, overlayVideoId, 'pass2', frame)
+      const mediaTime = clock.read()
+      const frame = sourceFrame(mediaTime, fps)
+      if (frame == null) return
+      cv.dataset.sourceFrame = String(frame)
+      ensureChunks(cache, overlayVideoId, 'pass2', frame, ballOptions.trailFrames)
       const minFrame = activeSeg ? Math.floor(activeSeg.startSeconds * fps) : -Infinity
-      const maxBallFrame = activeSeg
-        ? Math.floor((activeSeg.ballEndSeconds ?? activeSeg.endSeconds) * fps)
-        : Infinity
+      const ballBounds = ballFrameBounds(overlaySegmentsRef.current ?? segments, frame, fps)
+      const playerBounds = playerFrameBounds(overlaySegmentsRef.current ?? segments, frame, fps)
       const entry = entryAt(cache, frame, { minFrame, maxLookback: 4 })
-      drawBall(g, cache, frame, entry, {
+      if (ballBounds && showBallRef.current) drawBall(g, cache, frame, entry, {
         events: false,
-        minFrame,
-        maxFrame: maxBallFrame,
-        maxStaleFrames: 4,
+        minFrame: ballBounds.startFrame,
+        maxFrame: ballBounds.endFrame,
+        ...ballOptions,
         sanitizeTrail: true,
+        ribbon: true,
       })
-      drawPlayers(g, cache, frame, entry, { staleLookback: 4, minFrame })
+      if (playerBounds) drawPlayers(g, cache, frame, entryAt(cache, frame, { minFrame: playerBounds.startFrame, maxLookback: 4 }), {
+        markerStyle: 'foot-ring',
+        staleLookback: 4, minFrame: playerBounds.startFrame, maxFrame: playerBounds.endFrame, showUnknownLabels: false,
+        maxPredictionFrames: Math.max(1, Math.floor(fps * .2)) })
     }
     raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    return () => { cancelAnimationFrame(raf); clock.stop() }
   }, [overlayVideoId, overlayFps, showOverlay, videoUrl])
 
   // Fullscreen the FIGURE WRAPPER (video + canvas together), not the raw <video> —
@@ -132,11 +147,16 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
     }
   }, [])
 
+  const exitFullscreen = () => {
+    if (!(document.fullscreenElement || document.webkitFullscreenElement)) return
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => { })
+    else if (document.webkitExitFullscreen) document.webkitExitFullscreen()
+  }
+
   const toggleFullscreen = () => {
     const active = document.fullscreenElement || document.webkitFullscreenElement
     if (active) {
-      if (document.exitFullscreen) document.exitFullscreen().catch(() => { })
-      else if (document.webkitExitFullscreen) document.webkitExitFullscreen()
+      exitFullscreen()
     } else if (figureRef.current) {
       if (figureRef.current.requestFullscreen) figureRef.current.requestFullscreen().catch(() => { })
       else if (figureRef.current.webkitRequestFullscreen) figureRef.current.webkitRequestFullscreen()
@@ -150,7 +170,7 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
 
   const applyRallySkip = (video, { allowRestartFromEnd = false } = {}) => {
     const segments = skipSegmentsRef.current
-    if (!video || !segments?.length || video.seeking) return false
+    if (!video || !segments?.length || video.seeking || seekInteractionRef?.current) return false
     const target = resolveRallySkipTarget(segments, video.currentTime)
     if (target === 'end') {
       if (allowRestartFromEnd) {
@@ -276,7 +296,8 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
 
   const skipping = Boolean(skipSegments?.length)
   return (
-    <figure ref={figureRef} className={`pickleiq-video-preview${isFs ? ' is-fullscreen' : ''}${className ? ` ${className}` : ''}`}>
+    <figure ref={figureRef} tabIndex={renderFullscreenControls ? 0 : undefined}
+      className={`pickleiq-video-preview${isFs ? ' is-fullscreen' : ''}${className ? ` ${className}` : ''}`}>
       {videoUrl ? (
         <video ref={setRefs} src={videoUrl} controls={showControls} controlsList="nofullscreen" preload="metadata"
           onLoadedMetadata={onLoadedMetadata} onLoadedData={() => setIsBuffering(false)}
@@ -285,6 +306,7 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
           onStalled={() => { if (!internalRef.current?.paused) setIsBuffering(true) }}
           onPlay={onPlay} onPlaying={onPlaying} onPause={onPauseOrEnd} onEnded={onPauseOrEnd}
           onTimeUpdate={onTimeUpdate} onSeeked={onSeeked} onError={onVideoError}
+          onVolumeChange={() => onMutedChange?.(Boolean(internalRef.current?.muted))}
           onClick={() => {
             if (showControls) return
             const v = internalRef.current
@@ -319,6 +341,15 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
       {videoUrl && (
         <div className="pickleiq-video-controls-overlay">
           {overlayVideoId && (
+            <button type="button" className="pickleiq-video-overlay-toggle pickleiq-ball-toggle"
+              aria-pressed={showBall}
+              title="Hiện hoặc ẩn đường bóng"
+              disabled={!showOverlay}
+              onClick={() => setShowBall((on) => !on)}>
+              {showBall ? 'Ẩn đường bóng' : 'Hiện đường bóng'}
+            </button>
+          )}
+          {overlayVideoId && (
             <button type="button" className="pickleiq-video-overlay-toggle"
               aria-pressed={showOverlay}
               onClick={() => setShowOverlay((on) => !on)}>
@@ -333,6 +364,7 @@ export default function VideoPreview({ previewUrl, localFile, previewKind, playe
           </button>
         </div>
       )}
+      {videoUrl && isFs && renderFullscreenControls?.({ onExit: exitFullscreen })}
       {!hideCaption && skipping && videoUrl ? (
         <figcaption>Rally-only playback — dead time between rallies is skipped</figcaption>
       ) : !hideCaption && previewKind === 'original-local' && videoUrl ? (

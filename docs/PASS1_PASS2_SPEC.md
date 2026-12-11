@@ -1,5 +1,163 @@
 # Pass 1 & Pass 2 — Current Detection Spec
 
+> Update 2026-12-10 ([X.72](tasks/X.72.md)): job DONE chỉ xác nhận xử lý xong.
+> Public match summary dùng canonical ball/review bounds, không đoán winner từ
+> vị trí cuối hoặc tổng cú từ crossing/pose peaks. Unknown giữnull cùng quality;
+> image terminals có provenance và measured centres mới tham gia tally từng pha.
+> Calibration/pose coverage gate quãng đường, bỏ điểm kỹ năng chưa được validation.
+> Xem [hợp đồng thống kê](METRIC_QUALITY.md), gồm giới hạn chưa có shot ground truth
+> và export-match2.1 tách contactCandidates khỏi verified shots.
+
+> Update 2026-12-10 ([X.70](tasks/X.70.md)): Pass 2 may add an image-derived
+> `phase_hint` (version1, `ball_held`, `hand_colour_v1`, player/hand/start_frame/
+> measured x,y). It is semantic possession evidence, never a ball-flight point
+> or a replacement for pose/world. Refine localizes formation compensation to
+> each contact's preceding1s, excludes held contacts (including ballistic
+> fallbacks), and cannot merge across confirmed possession. Measured tape/mesh
+> plus same-side net failure can end a point with .35s playback tail; missing
+> ball data alone cannot. Version2 refine diagnostics carry serve/terminal
+> evidence; API, readiness and heatmap share bounds before manual/review authority.
+> Legacy cached artifacts retain their established interpretation. See the
+> [boundary contract](PASS1_PASS2_RALLY_BOUNDARIES.md) for thresholds and limits.
+
+> Update 2026-12-09 ([X.66](tasks/X.66.md), [DEC-0030](tracking/DECISIONS.md#dec-0030)):
+> An audited `analysis_review.context_span` may extend outside its coarse
+> Pass 1 label only when the caller verifies a Pass 2 overlay entry for every
+> frame in that context. Metadata alone, endpoints, or a track with gaps cannot
+> authorize this extension. `/refined`, readiness and heatmap use the same
+> validation; overlaps, stale source spans and manual-label precedence remain
+> protected. This enables scoped recovery of processed tails without changing
+> automatic rally thresholds or treating an unobserved ball as observed.
+
+> Update 2026-12-07 ([X.57](tasks/X.57.md), [DEC-0027](tracking/DECISIONS.md#dec-0027)):
+> Individual matching adds a full-width shirt HS histogram and a three-bin
+> footwear luminance histogram, with available weights 0.55/0.15/0.30 for
+> legacy/shirt/footwear cues. Clipped, tiny or missing-ankle footwear adds no
+> evidence. Immutable references and one-to-one/occlusion/motion gates remain.
+> Team orientation keeps the legacy descriptors and observes a complete
+> geometric roster before identity-dependent admission, at most once per source
+> frame. Attribution probes retain admitted measured poses as unidentified.
+> Offline repair v15 can restore observations from a verified earlier snapshot
+> of the same video/calibration/ball frames, without inference or restoring old
+> IDs/authority. Individuals and all derived results are rebuilt before scoped
+> publication; uncertain observations are not assigned a forced identity.
+
+> Update 2026-12-07 ([X.56](tasks/X.56.md), [DEC-0026](tracking/DECISIONS.md#dec-0026)):
+> Court orientation can also use a weaker positive complete-roster margin
+> (>0.02) when unique immutable-reference witnesses unanimously support the
+> opposite end, with cost <=0.60 and a continuous streak of at least 0.25 s.
+> Both strong and weak paths require unanimous unique reference witnesses;
+> a conflicting witness vetoes the switch even when the mean cost is strong.
+> Current-end reference evidence remains a veto for 0.5 s of source time;
+> an opposite proposal during this interval abstains. Windows clear this
+> short memory, and sustained true switches can still change orientation.
+> Track IDs and newly assigned within-team labels cannot confirm a switch.
+> Profiles and physical P1–P4 remain immutable across windows. Ambiguous frames
+> abstain from attribution. Offline repair v14 retains unchanged contact IDs
+> and rebuilds contacts/coaching from corrected observations on a snapshot.
+
+> BUG-0046 / 2026-12-03 / [DEC-0021](tracking/DECISIONS.md#dec-0021): recovery ảnh thêm source `motion_component_v3`. Bắt lại không cần raw seed sau ba điểm chuyển động có ảnh trong sân, theo tiếp chỉ khi tìm thấy component ảnh; history độc lập giữ điểm seeded cũ. Trường `ball_search` có source/x/y/confidence và tùy chọn alternates cho ROI sân xa của cùng TrackNetV2, chỉ là gợi ý tìm ảnh, không dùng cho contact/world/event. Mẫu mới đọc được cùng v2/legacy; không đổi giới hạn pha/người/trajectory_end hoặc màu/nét. Không vẽ tọa độ fit vào khoảng mất dài.
+
+> X.69 / 2026-12-09 / [DEC-0031](tracking/DECISIONS.md#dec-0031): cold search sân xa mở phần ảnh phía trên baseline, không loại bóng bay bằng tọa độ chiếu xuống mặt đất. Bóng trắng/chậm cần bốn điểm ảnh, kiểm contrast hai phía và loại foreground chuyển động lớn/người kể cả không thuộc roster (`ball_exclusion_boxes`, chỉ search). Hai peak TrackNet full/far cùng mạnh và đồng thuận chỉ mở ROI cho seeded image recovery. `ball_end_frame`/`trajectory_end_frame` được mở trong phạm vi pha đã chấp nhận khi có observed-flight tiếp diễn; out-bounce trước cutoff chặn đoạn nảy/nhặt. Không đổi playback/player bounds, raw/world/contact hoặc các guards vẽ vệt.
+
+> Follow-up 2026-12-03: [DEC-0019](tracking/DECISIONS.md#dec-0019) thêm negative terminal evidence v1 cho double bounce thiếu bằng chứng hoặc có observed return; legacy không có evidence giữ hành vi cũ. Review extension có context được giới hạn trong cửa sổ đã xử lý. BallVisualRecovery có source motion_component_v2 và segment; điểm lấy từ ảnh có thể vẽ dù raw ball thiếu, không thay raw analytics hoặc ngoại suy marker.
+
+> Update 2026-12-03: [DEC-0018](tracking/DECISIONS.md#dec-0018), [X.39](tasks/X.39.md). Overlay có thể bổ sung ball_visual {status, source, x?, y?} cho tâm vẽ 2D từ ảnh. Không thay ball/world/evt hoặc metrics. Renderer không dùng interp/confidence=0 làm điểm đo; điểm coarse cần hỗ trợ chuyển động để vẽ nét đứt và không ngoại suy đầu bóng. VideoPreview ưu tiên frame compositor qua mediaTime.
+
+> Update 2026-12-02: [DEC-0017](tracking/DECISIONS.md#dec-0017) bổ sung review ranh giới theo video trong meta Pass 1, dùng chung API/readiness. Correction chỉ áp dụng khi source span khớp, có provenance; không biến thành nhãn human hoặc chính sách loại mọi pha lỗi. [BUG-0041](tracking/BUGS.md).
+>
+> Update 2026-12-07: [X.51](tasks/X.51.md), BUG-0061. Review cắt đầu/đuôi hoặc tách candidate xuất cả các khoảng nguồn bị bỏ vào `excluded_rallies` (frame inclusive), để ẩn nhận xét cache trong đoạn trả bóng/chờ giao. Không loại các khoảng trống chưa thuộc candidate và không thay timestamp của các frame còn lại. Contacts/coaching đã lưu phải dựng lại khi áp dụng correction; heatmap đọc cùng review. Automatic segmentation vẫn có thể gộp động tác trả bóng vào đầu pha; correction theo video không đồng nghĩa detector đã phân biệt đúng mọi trường hợp.
+>
+> Update 2026-12-02 ([X.25 / BUG-0040](tasks/X.25.md), [DEC-0016](tracking/DECISIONS.md#dec-0016)):
+> API and readiness share padding bounds for neighboring accepted refine records.
+> A small post-roll overlap cannot join independently validated serves: the next
+> record needs a near-start serve contact, strong formation/contact and confirmed
+> flight/landing, and the preceding raw live segment must already have ended.
+> Manual ranges, tracking gaps, uncertain metadata and large overlaps are preserved.
+> Rally IDs retain their ordinal positions; contacts are rebuilt when an old
+> overlap caused duplication, preserving IDs for unchanged events.
+
+> Update 2026-12-02 ([X.38](tasks/X.38.md), [DEC-0015](tracking/DECISIONS.md#dec-0015)):
+> Fixed-reference tracking compares one-to-one team assignments, including
+> extra detections, and requires an alternative-assignment margin. A clear
+> teammate can resolve a local appearance tie; threshold pruning alone cannot
+> create certainty. `identity_source=team_appearance` records this evidence.
+> A recently complete roster rejects distant newcomers before pose recovery;
+> true participants may continue outside court lines. Rejected nonparticipants
+> are omitted from both identified and neutral pose output. Neutral outside
+> observations need recent physical continuity. Saved automatic references can
+> be rebuilt through `stage_existing` without fabricating a human confirmation.
+> Offline `temporal_bracket` reconciliation may relabel an existing neutral
+> detection across at most 0.25 s, requiring two stable frames on each side,
+> unique same-team geometry/appearance and no overlapping body. It preserves
+> measured pose/confidence and never creates a body for a detection-free gap.
+
+> Update 2026-12-02 ([X.37](tasks/X.37.md), [DEC-0014](tracking/DECISIONS.md#dec-0014)):
+> Studio now has four stages: upload → Pass 1 → automatic tracking → AI summary.
+> It uploads with `automatic_players=true`; Auto, Singles and Doubles all queue
+> immediately without drawing boxes. The manual `confirm_players` API remains
+> compatible; it is no longer part of the main Studio flow described below.
+> POST `/videos/{id}/start-automatic` resumes an untouched pending clip atomically
+> and returns the existing first job on repeat calls. It preserves confirmed
+> references and rejects overwriting stored results without a corresponding job.
+> A separate additive `player_identity_profiles` table stores machine references
+> (`collecting`, `ready`, `uncertain`), version and quality. Before Pass 2, up to
+> 16 frames inside Pass 1 rallies are checked with three consecutive observations.
+> A clear complete roster is named once; manual references take precedence and
+> ready automatic references are reused. Ambiguity uses the existing automatic
+> tracker without sending the user to a drawing screen. Video detail and cloud
+> results carry this profile separately from owner confirmations. Missing fields
+> in legacy results remain supported; invalid new profiles are rejected before
+> writes, and conflicting owner-confirmed mappings cannot be overwritten.
+
+> Update 2026-12-02 ([X.36](tasks/X.36.md), [DEC-0013](tracking/DECISIONS.md#dec-0013)):
+> local Studio upload accepts `match_type=auto` with `confirm_players=true`;
+> it returns match_type and creates a pending confirmation without any job.
+> GET `/videos/{id}/match-type-suggestion` is owned/read-only: up to 12 calibrated
+> pose spot checks suggest singles/doubles before Pass 1. Sparse/busy/unavailable
+> input returns unknown, requiring manual format choice. The owner still draws
+> and confirms exactly 2/4 identities before processing; a late suggestion cannot
+> override manual editing. Once confirmed, Pass 1 cannot change the pinned format.
+> Legacy unconfirmed Auto detection remains available during Pass 1.
+
+> Supplement 2026-12-02 ([X.35 P4/7370](tasks/X.35.md), [DEC-0012](tracking/DECISIONS.md#dec-0012)):
+> optional `visual_players` holds display-only MIL image tracking when a
+> previously attributed person loses detector pose. Each box carries
+> `display_source=visual_track`, `anchor_frame`, `tracked_frame`, `expires_frame`.
+> Motion/appearance/overlap gates and a 2 s anchor limit apply; source gaps
+> discard the tracker, and real detections take precedence. Unknown detections
+> are never relabelled through it. These boxes have no pose or court coordinates
+> and never enter players/contacts/metrics/coaching. Canvas draws them dashed
+> only at tracked_frame, inside playerSpans, without skeleton or stale replay.
+
+> Update 2026-12-02 ([X.35](tasks/X.35.md), [DEC-0011](tracking/DECISIONS.md#dec-0011)):
+> court margins and exclusion polygons restrict initial participant admission.
+> An attributed athlete can continue outside them on fresh, unique detections
+> with appearance and motion evidence, renewing within 0.25 s of source time.
+> Ambiguous/overlapping detections cannot renew membership. A dynamic player
+> ROI may recover real observations (`observation_source=player_roi`); cropped
+> bodies and duplicates are rejected. Membership resets between sequences.
+> Refined rallies and windows.segments optionally provide `player_end_frame`:
+> a confirmed terminal event, or the accepted end_frame when no event proves
+> the point ended. This is independent of ball_end_frame (which may reflect
+> missing ball samples). The adapter keeps inclusive source `playerSpans`
+> separate from ballSpans and playback padding/merging. Consumer box, pose and
+> display prediction stop outside these spans in both playback modes; legacy
+> results fall back to end_frame. Internal testing continues showing raw data.
+> Pose rendering respects kp_conf >= 0.35 when confidence is present. Repair v9
+> stages and publishes one clip with a new identity_version and rollback;
+> existing geometry, source media and ball/world/events remain unchanged.
+
+> Update 2026-12-01 ([X.32](tasks/X.32.md), [DEC-0009](tracking/DECISIONS.md#dec-0009)):
+> pose inference keeps raw observations before ByteTrack association so a new
+> visible person is not hidden while awaiting track confirmation. When the far
+> court lacks detections, a calibrated crop with headroom can recover small
+> players; truncated/duplicate/wrong-half crops are rejected. Ankle confidence
+> selects foot projection. The consumer canvas hides unknown badges and can
+> draw a short dashed prediction (at most 0.2 s of source time), without pose
+> or metric attribution. Debug keeps uncertainty visible. Optional provenance:
+> `observation_source`, `detection_confidence`, `identity_source`.
+
 > Update 2026-12-01 ([X.23](tasks/X.23.md), [DEC-0008](tracking/DECISIONS.md#dec-0008)):
 > P1–P4 identify physical people throughout a clip. Serve formation, local
 > ByteTrack IDs, left/right order, and court-end changes never renumber them.
@@ -240,3 +398,12 @@ feature traces and future model training; it just carries no boundary decision.
 - `backend/app/cv/players.py` — YOLO pose, `is_serve_formation`
 - `backend/app/learning/params.py` — the tunable params
 - `backend/app/pipeline.py` — orchestration
+
+## Hiển thị đường bóng — cập nhật X.34 (2026-12-01)
+
+**Cập nhật thay thế X.39 / BUG-0045 (2026-12-03):** refined API thêm `trajectory_end_frame` trong `rallies` và `windows[].segments`. Đây là giới hạn vệt bay inclusive, tối đa `ball_end_frame`, được tính khi đọc từ terminal quan sát hợp lệ hoặc đuôi chậm/thẳng sau landing có đủ mẫu và không có hit/return tiếp diễn. Không sửa start/end, player_end, raw overlays hoặc contact. Thiếu chứng cứ giữ ball_end cũ. Frontend dùng giá trị nhỏ hơn cho ballSpans, dừng toàn bộ vệt ngay frame sau cutoff; bản API cũ thiếu trường vẫn đọc được. Theo yêu cầu người dùng, ribbon hiện dùng **nét liền vàng hổ phách viền tối**, đuôi 0,45 s; uncertainty chỉ giảm opacity, vẫn giữ provenance và không nối qua mất dài/khác segment. Các dòng nét đứt/0,55 s bên dưới là thiết kế lịch sử X.34.
+
+- Trên timeline nguồn, giới hạn bóng dùng các khoảng frame inclusive từ `ball_end_frame`, độc lập với tự bỏ khoảng nghỉ của playback. Chế độ toàn video vẫn tắt bóng ngoài các khoảng này; không dùng playback padding làm thời gian bóng sống.
+- Frontend giữ `ballSpans` riêng khi gộp các đoạn phát; metadata rỗng/chưa tải không cho phép vẽ bóng không giới hạn. Không áp frame nguồn lên video đã cắt.
+- Vệt người dùng dài 0,55 giây; nối giữa hai điểm hợp lệ tối đa 0,20 giây, có giới hạn bước nhảy và tốc độ. Nối qua điểm thiếu dùng nét đứt, chỉ phục vụ hiển thị; không ghi thành quan sát hoặc dùng cho metrics/contact/report. Mất dấu dài thì ngắt, không ngoại suy qua cuối pha.
+- Vệt gọn, đuôi nhỏ/mờ dần và một marker mới nhất; debug `/testing` giữ event/kiểu vẽ cũ. Chi tiết và bằng chứng: [X.34](tasks/X.34.md).

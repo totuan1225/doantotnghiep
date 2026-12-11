@@ -11,7 +11,7 @@ import {
   getPass1ProcessingState,
   getPass2ProcessingState,
   remainingAnalysisSeconds,
-  resumeIdentityState,
+  resumeAutomaticProcessing,
   retryAnalysisPreparation,
   retryPass1Processing,
   retryPass2Processing,
@@ -19,7 +19,6 @@ import {
   submitRallySelections,
 } from '../pickleiq/processingAdapter.js'
 import useProcessingPolling from '../pickleiq/useProcessingPolling.js'
-import PlayerIdentityConfirmation from './PlayerIdentityConfirmation.jsx'
 
 const GAME_OPTIONS = [
   { value: 'auto', label: 'Tự động (Auto)' },
@@ -32,16 +31,11 @@ const FOCUS_OPTIONS = [
   { value: 'form', label: 'Form & Động tác' },
 ]
 
-// 'identity' (X.23) sits between upload and Pass 1: a Studio clip is only
-// queued once the user has confirmed which physical person is P1–P4 on a
-// real frame. The anchor is immutable after that, so it never re-runs on a
-// resume of an already-confirmed clip.
 const STAGES = [
   { id: 'upload', label: '1. Tải Video' },
-  { id: 'identity', label: '2. Xác Nhận P1–P4' },
-  { id: 'pass1', label: '3. Tìm Pha Bóng' },
-  { id: 'pass2', label: '4. Tracking Chi Tiết' },
-  { id: 'analysis', label: '5. Tổng Hợp AI' },
+  { id: 'pass1', label: '2. Tìm Pha Bóng' },
+  { id: 'pass2', label: '3. Tracking Chi Tiết' },
+  { id: 'analysis', label: '4. Tổng Hợp AI' },
 ]
 
 const ACCEPTED_VIDEO = 'video/mp4,video/quicktime,video/webm,video/x-msvideo,video/x-matroska'
@@ -105,7 +99,7 @@ function Pass1Step({ videoId, localFile, externalError = '', onRetryQueue = null
             {error || 'Pass 1 hoàn tất nhưng không tìm thấy pha bóng nào đủ điều kiện.'}
           </p>
           <button type="button" className="studio-btn-primary" onClick={retry} disabled={retrying}>
-            {retrying ? 'Đang thử lại...' : (externalError ? 'Thử chuyển tiếp sang Pass 2' : 'Thử lại Pass 1')}
+            {retrying ? 'Đang thử lại...' : (externalError ? 'Thử tiếp tục phân tích' : 'Thử lại Pass 1')}
           </button>
         </div>
       ) : (
@@ -358,9 +352,8 @@ export default function PipelineWorkflow({
   onBackToOverview,
 }) {
   const fileInputId = useId()
-  const initialStage = resumeSession?.stage === 'review' ? 'pass2' : (resumeSession?.stage || 'upload')
-  // ResumeSession can land directly on the identity step; the effect below
-  // only fires for resumeSession, so a plain upload start stays on 'upload'.
+  const initialStage = resumeSession?.stage === 'review' ? 'pass2'
+    : resumeSession?.stage === 'identity' ? 'pass1' : (resumeSession?.stage || 'upload')
   const [stage, setStage] = useState(initialStage)
   const [file, setFile] = useState(null)
   const [videoRecord, setVideoRecord] = useState(resumeSession?.videoId ? { id: resumeSession.videoId } : null)
@@ -371,9 +364,6 @@ export default function PipelineWorkflow({
   const [autoQueueError, setAutoQueueError] = useState('')
   const [pass1Out, setPass1Out] = useState(resumeSession?.pass1Output || null)
   const [pass2Out, setPass2Out] = useState(resumeSession?.pass2Output || null)
-  // frame_count/match_type for the identity step's frame slider and default
-  // match type; the confirmation component reads the anchor itself.
-  const [videoMeta, setVideoMeta] = useState(null)
 
   const proceedToPass2 = useCallback(async (vid, p1Out) => {
     setAutoQueueError('')
@@ -394,7 +384,8 @@ export default function PipelineWorkflow({
 
   useEffect(() => {
     if (resumeSession?.videoId) {
-      const nextStage = resumeSession.stage === 'review' ? 'pass2' : resumeSession.stage
+      const nextStage = resumeSession.stage === 'review' ? 'pass2'
+        : resumeSession.stage === 'identity' ? 'pass1' : resumeSession.stage
       setStage(nextStage)
       setVideoRecord({ id: resumeSession.videoId })
       setPass1Out(resumeSession.pass1Output || null)
@@ -407,49 +398,30 @@ export default function PipelineWorkflow({
     }
   }, [resumeSession, proceedToPass2])
 
-  // A resume whose Pass 1 was never queued lands on the identity step — the
-  // upload path is the only other place that reaches it, so check here rather
-  // than trusting the caller's stage alone.
+  // Compatibility for a session restored from the former drawing step.
   useEffect(() => {
     if (!resumeSession?.videoId || resumeSession.stage !== 'identity') return
     let cancelled = false
-    resumeIdentityState(resumeSession.videoId)
-      .then(({ video }) => { if (!cancelled) setVideoMeta(video) })
-      .catch((e) => { if (!cancelled) setAutoQueueError(e?.message || 'Không đọc được trạng thái xác nhận danh tính.') })
+    resumeAutomaticProcessing(resumeSession.videoId)
+      .catch((e) => { if (!cancelled) setAutoQueueError(e?.message || 'Không thể tiếp tục phân tích tự động.') })
     return () => { cancelled = true }
   }, [resumeSession])
 
   const startUpload = async () => {
     if (!file || uploading) return
-    if (gameType === 'auto') {
-      setUploadError('Chọn Đánh đơn hoặc Đánh đôi trước khi tải lên — bước xác nhận P1–P4 cần biết số người trên sân.')
-      return
-    }
     setUploading(true)
     setUploadError('')
     try {
-      // Studio uploads ALWAYS go through the confirmation step: the backend
-      // stores a 'pending' row and does not queue Pass 1 until the user has
-      // anchored P1–P4 on a real frame (task X.23).
       const uploaded = await startPickleIQAnalysis({
-        file, gameType, analysisType: focus, confirmPlayers: true,
+        file, gameType, analysisType: focus, automaticPlayers: true,
       })
       setVideoRecord(uploaded)
-      setVideoMeta(uploaded)
-      setStage('identity')
+      setStage('pass1')
     } catch (e) {
       setUploadError(e?.message || 'Không thể tải video lên máy chủ.')
     } finally {
       setUploading(false)
     }
-  }
-
-  const identityConfirmed = async () => {
-    // The confirmation component has already saved the anchor and queued
-    // Pass 1. Pass1Step polls a job row that the queue call created just
-    // before this fired; if that write hasn't landed yet the first poll sees
-    // no job and would render as "queued" — harmless, it re-polls in 3 s.
-    setStage('pass1')
   }
 
   const activeIdx = STAGES.findIndex((s) => s.id === stage)
@@ -462,7 +434,7 @@ export default function PipelineWorkflow({
             Tải Video &amp; Phân Tích Pickleball AI
           </h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--st-text-dim)' }}>
-            Quy trình 5 bước: Tải video → Xác nhận P1–P4 → Tìm pha bóng → Tracking TrackNetV2 &amp; YOLO Pose → Tổng Hợp AI
+            Quy trình 4 bước: Tải video → Tìm pha bóng → Tự động tracking người chơi &amp; bóng → Tổng hợp AI
           </p>
         </div>
         <button type="button" className="studio-btn-secondary" onClick={onBackToOverview}>
@@ -558,14 +530,14 @@ export default function PipelineWorkflow({
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10 }}>
             {gameType === 'auto' && (
               <span style={{ marginRight: 'auto', fontSize: 12.5, color: 'var(--st-text-dim)' }}>
-                Bước xác nhận P1–P4 cần chọn rõ Đơn hoặc Đôi; “Tự động” chưa hỗ trợ bước này.
+                Hệ thống tự nhận diện thể thức và tạo khung người chơi sau khi tải video.
               </span>
             )}
             <button type="button" className="studio-btn-secondary" onClick={onBackToOverview}>Hủy</button>
             <button
               type="button"
               className="studio-btn-primary"
-              disabled={!file || uploading || gameType === 'auto'}
+              disabled={!file || uploading}
               onClick={startUpload}
             >
               <span className="material-symbols-outlined" style={{ fontSize: 18 }}>rocket_launch</span>
@@ -575,22 +547,17 @@ export default function PipelineWorkflow({
         </div>
       )}
 
-      {stage === 'identity' && videoRecord?.id && (
-        <PlayerIdentityConfirmation
-          videoId={videoRecord.id}
-          frameCount={videoMeta?.frame_count}
-          initialMatchType={videoMeta?.match_type || gameType}
-          onConfirmed={identityConfirmed}
-          onCancel={onBackToOverview}
-        />
-      )}
-
       {stage === 'pass1' && videoRecord?.id && (
         <Pass1Step
           videoId={videoRecord.id}
           localFile={file}
           externalError={autoQueueError}
-          onRetryQueue={pass1Out ? () => proceedToPass2(videoRecord.id, pass1Out) : null}
+          onRetryQueue={pass1Out ? () => proceedToPass2(videoRecord.id, pass1Out) : async () => {
+            try {
+              await resumeAutomaticProcessing(videoRecord.id)
+              setAutoQueueError('')
+            } catch (e) { setAutoQueueError(e?.message || 'Không thể tiếp tục phân tích tự động.') }
+          }}
           onComplete={(out) => proceedToPass2(videoRecord.id, out)}
           onCancel={onBackToOverview}
         />

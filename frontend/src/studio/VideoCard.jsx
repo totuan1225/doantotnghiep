@@ -17,8 +17,9 @@ function formatDateVi(ts) {
 }
 
 function statusBadge(status) {
-  if (status === 'ready') return { label: 'ĐÃ PHÂN TÍCH', cls: 'is-primary' }
+  if (status === 'ready') return { label: 'ĐÃ XỬ LÝ', cls: 'is-primary' }
   if (status === 'needs-review') return { label: 'CHỜ TRACKING', cls: 'is-cyan' }
+  if (status === 'needs-start') return { label: 'TIẾP TỤC TỰ ĐỘNG', cls: 'is-cyan' }
   return { label: 'ĐANG XỬ LÝ', cls: 'is-orange' }
 }
 

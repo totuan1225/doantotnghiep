@@ -31,7 +31,10 @@ from . import court
 from .ball_coarse import MotionBallDetector, on_player_box
 from .ball_filter import BallFrameFilter, classify_arc_events, refine_track
 from .ball_track import TrajectoryBallSelector
-from .ball_tracknet import TrackNetBall
+from .ball_tracknet import TrackNetBall, far_court_search_roi
+from .ball_visual import localize_ball
+from .ball_recovery import BallVisualRecovery
+from .phase_hints import HandBallState
 from .exclusions import in_excluded
 from .bounce import detect_events, reconstruct_world
 from .court import CameraModel
@@ -40,8 +43,17 @@ from .confirmed_identity import for_video as confirmed_identity_for_video
 from .kalman import smooth_track
 from .players import PlayerObs, PoseTracker, is_serve_formation, is_serve_receive_formation
 from .video_io import iter_frames, probe
+from .visual_players import VisualPlayerTracker
+from .temporal_players import TemporalPlayerReconciler
 
 log = logging.getLogger("cv.pass2")
+
+
+def _ball_player_key(observation):
+    """Keep box persistence separate from uncertain player attribution."""
+    if observation.slot is not None:
+        return ('player',observation.slot)
+    return ('track',observation.track_id)
 
 
 def _in_court_region(H, x: float, y: float, mx: float = 2.5, my: float = 3.0) -> bool:
@@ -93,6 +105,9 @@ def _obs_to_player_dict(o) -> dict:
         # persistent player slot. `id` is P1/P2; `track_id` is only a local
         # continuity hint and is reset at each Pass 2 window.
         "track_id": o.track_id,
+        "detection_confidence": getattr(o,'detection_confidence',None),
+        "observation_source": getattr(o,'observation_source','full_frame'),
+        "identity_source": getattr(o,'identity_source',None),
         "num": o.number,
         "tg": getattr(o, "team_group", None),
         "box": [round(v, 1) for v in o.box],
@@ -255,12 +270,17 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
     # outputs are display-only and drive no rally boundaries. All the ball setup
     # and per-frame/per-window ball work below is gated on this flag.
     detect_ball = PASS2_BALL_ENABLED
+    far_roi = far_court_search_roi(H,meta.width,meta.height) if detect_ball else None
     # Phase-1 semantic filtering layer (ball_filter.py) on top of whichever
     # ball source runs: velocity gate + player-box motion logic per frame,
     # then per-window arc RANSAC + hit/bounce classification. ON by default;
     # ball_filter_enabled=0 falls back to the previous heuristic unchanged.
     filter_on = detect_ball and params.get("ball_filter_enabled", 1.0) > 0.5
 
+    from ..auto_player_profiles import ensure
+    profile = ensure(dict(vrow),H,windows,params,handle)
+    if profile and profile['status']=='ready':
+        vrow = {**dict(vrow),'match_type':profile['match_type']}
     confirmed_identity = confirmed_identity_for_video(dict(vrow))
     overlays.clear(video_id, source)
     # Pass 2 no longer emits its own rally boundaries — clear any stale ones so
@@ -319,7 +339,7 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
     pose = PoseTracker(H, track_sequence=True,
                        conf=float(params.get("pose_conf", 0.25)),
                        imgsz=int(params.get("pose_imgsz", 1920)),
-                       max_per_team=max_per_team)
+                       max_per_team=max_per_team, fps=fps)
     if confirmed_identity is not None:
         pose.identity = confirmed_identity
     implied_heights: list[float] = []  # calibration cross-check samples
@@ -387,6 +407,10 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
         prev_courts: dict[int, tuple[float, float]] = {}
         frame_buf: list[np.ndarray] = []
         entries: dict[int, dict] = {}
+        visual = VisualPlayerTracker(fps)
+        reconciler = TemporalPlayerReconciler(fps)
+        ball_visual = BallVisualRecovery(fps, homography=H) if detect_ball else None
+        phase_hints = HandBallState(fps) if detect_ball else None
 
         for f, frame in iter_frames(path, start_frame=ws, end_frame=we + 1):
             obs = pose.update(frame, frame_idx=f) if confirmed_identity is not None else pose.update(frame)
@@ -412,7 +436,7 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
                         _obs_to_player_dict(ro) for ro in robs if ro.slot is not None
                     ]
                     entries[rf]["unidentified_players"] = [
-                        _unidentified_player(ro) for ro in robs if ro.slot is None and ro.court_xy is not None
+                        _unidentified_player(ro) for ro in robs if ro.slot is None and ro.court_xy is not None and ro.participant is not False
                     ]
                 # Calibration cross-check sample: implied standing-player height
                 # from foot court position + head pixel. Aggregated after the
@@ -432,6 +456,7 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
             # Disabled while focusing on player detection (PASS2_BALL=0): Pass 2's
             # ball outputs are display-only and feed no rally boundaries.
             det = None
+            ball_search = None
             if detect_ball:
                 h_px, w_px = frame.shape[:2]
                 # Keep the ACTIVE lower-priority detector's temporal state warm on
@@ -456,6 +481,13 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
                 elif use_tracknet:
                     if len(frame_buf) == 3:
                         r = tracknet.infer_triplet(frame_buf)
+                        # A sub-threshold peak is a SEARCH proposal, never an
+                        # observation. Image triplets must independently find
+                        # moving components before the overlay can use it.
+                        peak = tracknet.last_peak
+                        if peak and peak[2] >= .35 and _in_court_region(H,peak[0],peak[1],ball_mx,ball_my):
+                            ball_search = {'source':'tracknet_v2','x':round(peak[0],2),
+                                           'y':round(peak[1],2),'confidence':round(peak[2],3)}
                         # Court-region gate, same margins as the classical branch
                         # below — TrackNet was only gated by the classical path's
                         # filter, so it could output neighbouring-court/spectator
@@ -488,7 +520,7 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
                         # Stage 1-2 of the filtering layer: velocity gate +
                         # player-box motion logic (foot zone / persistent blobs).
                         cands = frame_filter.filter(
-                            f, cands, [(_key(o), o.box) for o in obs])
+                            f, cands, [(_ball_player_key(o), o.box) for o in obs])
                     feet = _foot_points(obs)
                     c = selector.select(f, cands, boxes, feet, _wrist_points(obs))
                     if c is None and cands and selector.near_track(f, cands[0].x, cands[0].y):
@@ -516,8 +548,15 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
                         and f not in corrections
                         and (f in ext_track or use_tracknet)):
                     cand = SimpleNamespace(x=det[0], y=det[1])
-                    if not frame_filter.filter(f, [cand], [(_key(o), o.box) for o in obs]):
+                    if not frame_filter.filter(f, [cand], [(_ball_player_key(o), o.box) for o in obs]):
                         det = None
+                if (use_tracknet and far_roi is not None and len(frame_buf)==3
+                        and f not in corrections and f not in ext_track
+                        and (det is None or det[3]<.65)):
+                    hint=tracknet.infer_roi_triplet(frame_buf,far_roi)
+                    if hint and (not ball_use_exclusions or not in_excluded(hint['x'],hint['y'],w_px,h_px)):
+                        if ball_search is None:ball_search=hint
+                        else:ball_search['alternates']=[hint]
                 if det:
                     ball_obs.append((f, det[0], det[1], det[2]))
                     if frame_filter is not None:
@@ -543,12 +582,29 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
                 "pspeed": round(player_speed[f], 2),
             }
             entries[f]["unidentified_players"] = [
-                _unidentified_player(o) for o in obs if o.slot is None and o.court_xy is not None
+                _unidentified_player(o) for o in obs if o.slot is None and o.court_xy is not None and o.participant is not False
             ]
+            # Rejected people still occlude the ball. These boxes are search
+            # exclusions only, never additional players or identity slots.
+            if detect_ball:
+                exclusions=[list(r['box']) for r in pose.last_diagnostics.get('rejected', []) if r.get('box')]
+                if exclusions:entries[f]['ball_exclusion_boxes']=exclusions
+            visual_players = visual.update(frame,entries[f]['players']+entries[f]['unidentified_players'],f)
+            if visual_players:
+                entries[f]['visual_players'] = visual_players
+            if phase_hints is not None:
+                hint=phase_hints.step(f,frame,entries[f]['players'])
+                if hint is not None:entries[f]['phase_hint']=hint
+            reconciler.observe(frame,entries[f])
             if det:
                 entries[f]["ball"] = [round(det[0], 1), round(det[1], 1),
                                       round(det[2], 1) if det[2] else None,
                                       round(det[3], 2)]
+                entries[f]['ball_visual'] = localize_ball(frame, entries[f]['ball'], manual=f in corrections)
+            if ball_search is not None:
+                entries[f]['ball_search'] = ball_search
+            if ball_visual is not None:
+                ball_visual.push(f, frame, entries[f])
             done_frames += 1
             if done_frames % 100 == 0:
                 # update() also raises if the job was cancelled — keeps a
@@ -680,6 +736,10 @@ def run_pass2(video_id: str, params: dict, H, cam: CameraModel | None,
                     if e is not None:
                         e["evt"] = {"kind": ev.kind, "in": ev.in_court, "side": ev.side,
                                     "cx": round(ev.court_x, 2), "cy": round(ev.court_y, 2)}
+        recompute_player_speeds(list(entries.values()),fps)
+        if detect_ball:
+            from .terminal_evidence import annotate_terminal_evidence
+            annotate_terminal_evidence(list(entries.values()), fps)
         overlays.write_entries(video_id, source, list(entries.values()))
         if STORAGE_BACKEND == "s3":
             _upload_window_incremental(video_id, source, wi, ws, we, len(windows))
@@ -732,11 +792,15 @@ def recompute_player_speeds(entries: list[dict], fps: float) -> None:
         previous, last_f = positions, e['f']
 
 
-def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=None) -> int:
+def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=None,
+                           recover_missing: bool = False, recovery_stats: dict | None = None,
+                           pose_cache: dict | None = None, restore_observations: bool = False) -> int:
     """Re-run `PlayerIdentityTracker` across existing Pass 2 overlays using the
     original video frames without re-running YOLO pose or ball tracking.
     Preserves ball, world, evt, box, cxy, team, kp, kp_conf while updating
     persistent player `id`, `num`, `tg`, and `id_ambiguous` across court switches."""
+    if restore_observations and (pose_cache is None or recover_missing):
+        raise ValueError('Observation restore requires a validated cache without inference')
     with db.connect() as con:
         # SELECT * (not a column subset): confirmed_identity_for_video below
         # reads video["id"] and the confirmation row is keyed by it.
@@ -768,9 +832,26 @@ def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=No
     # require_confirmation fires inside for_video: re-identifying a clip whose
     # anchor is still pending would rebuild overlays without the anchor.
     tracker = confirmed_identity_for_video(dict(vrow)) or PlayerIdentityTracker(max_per_team=max_per_team)
+    detector = None
+    stats = recovery_stats if recovery_stats is not None else {}
+    stats.update(inference_frames=0,roi_frames=0,added_observations=0,cache_frames=0,
+                 continued_observations=0,player_roi_frames=0)
+    association = None
+    H = None
+    if recover_missing:
+        from ..pipeline import effective_calibration
+        from .pose_observations import ObservationAssociator, PlayerContinuation, PoseDetection, crop_truncated, far_roi, placement, same_detection
+        H,_,_ = effective_calibration(video_id)
+        if H is None:
+            raise ValueError('Calibrated court required for pose recovery')
     for wi, run in enumerate(runs):
+        visual = VisualPlayerTracker(fps)
+        reconciler = TemporalPlayerReconciler(fps)
         if wi > 0:
             tracker.new_window()
+        if recover_missing:
+            association = ObservationAssociator()
+            continuation = PlayerContinuation(fps)
         win_entries = {e["f"]: e for e in run}
         f0, f1 = run[0]["f"], run[-1]["f"]
         for f, frame in iter_frames(path, start_frame=f0, end_frame=f1 + 1):
@@ -778,8 +859,63 @@ def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=No
             if e is None:
                 continue
             saved = e.get("players", []) + e.get("unidentified_players", [])
-            if not saved:
-                continue
+            if restore_observations:
+                saved=pose_cache[f]
+            if hasattr(tracker,'observe_orientation'):
+                tracker.observe_orientation(frame,[SimpleNamespace(
+                    box=p['box'],court_xy=p.get('cxy'),team=p.get('team'),keypoints=p.get('kp') or [])
+                    for p in saved],f)
+            if hasattr(tracker,'is_candidate'):
+                saved=[p for p in saved if p.get('cxy') is not None and tracker.is_candidate(
+                    SimpleNamespace(box=p['box'],court_xy=p['cxy'],team=p.get('team')),f)]
+            continued = {}
+            if recover_missing and len(saved) < 2*max_per_team:
+                if pose_cache is not None:
+                    candidates = pose_cache.get(f,[])
+                    stats['cache_frames'] += 1
+                else:
+                    if detector is None:
+                        from ..learning import params as learned_params
+                        version = vrow['learned_params_version']
+                        params = learned_params.get_version(version) if version else learned_params.get_latest()[1]
+                        detector = PoseTracker(H,track_sequence=False,max_per_team=max_per_team,
+                                               conf=float(params.get('pose_conf',.25)),
+                                               imgsz=int(params.get('pose_imgsz',1920)),recover_missing=True,fps=fps)
+                    detector.continuation = continuation
+                    candidates = [_unidentified_player(o) for o in detector.update(frame,frame_idx=f,assign_identity=False)]
+                    stats['inference_frames'] += 1
+                    stats['roi_frames'] += int(detector.last_diagnostics['roi'] is not None)
+                    stats['player_roi_frames'] += int(bool(detector.last_diagnostics['player_rois']))
+                roi = far_roi(H,frame.shape[1],frame.shape[0])
+                candidates = sorted(candidates,key=lambda p:p.get('detection_confidence') or 0,reverse=True)
+                pool = saved + candidates
+                pool_d = [PoseDetection(tuple(p['box']),p.get('detection_confidence') or .9,
+                                        p.get('kp') or [],p.get('kp_conf') or []) for p in pool]
+                links = continuation.matches(pool_d,frame,f)
+                offset = len(saved)
+                # Recovery may fill missing observations, never create extra
+                # people after all match participants are already observed.
+                for i,p in enumerate(candidates):
+                    if len(saved)>=2*max_per_team:
+                        break
+                    d = PoseDetection(tuple(p['box']),p.get('detection_confidence') or .9,p.get('kp') or [],
+                                      p.get('kp_conf') or [],p.get('observation_source','full_frame'))
+                    d.truncated = d.source=='far_roi' and roi is not None and crop_truncated(d.box,roi)
+                    pid = links.get(offset+i)
+                    _,xy,_,reason = placement(d,H,frame.shape[1],frame.shape[0],continuing=pid is not None)
+                    if (xy is not None and hasattr(tracker,'is_candidate') and not tracker.is_candidate(
+                            SimpleNamespace(box=d.box,court_xy=xy,team=p.get('team')),f)):
+                        continue
+                    if xy is not None and not reason and not any(same_detection(d.box,q['box']) for q in saved):
+                        if pid is not None:
+                            continued[len(saved)] = pid
+                            stats['continued_observations'] += 1
+                        saved.append(dict(p))
+                        stats['added_observations'] += 1
+            if association is not None:
+                detections = [PoseDetection(tuple(p['box']),p.get('detection_confidence') or .9,[],[]) for p in saved]
+                ids = association.assign(detections,frame)
+                saved = [{**p,'track_id':int(tid)} for p,tid in zip(saved,ids)]
             obs = [
                 PlayerObs(
                     # Older overlays have no track_id. Their `id` is the
@@ -792,10 +928,14 @@ def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=No
                     keypoints=p.get("kp") or [],
                     kp_conf=p.get("kp_conf") or [],
                     team=p.get("team"),
+                    detection_confidence=p.get('detection_confidence'),
+                    observation_source=p.get('observation_source','stored'),
                 )
                 for p in saved
             ]
             tracker.assign(frame, obs, f)
+            if recover_missing:
+                continuation.observe(frame,obs,f,continued)
             for rf, robs in tracker.consume_reconciled():
                 re = win_entries.get(rf)
                 if re is not None:
@@ -803,19 +943,25 @@ def reidentify_stored_pass2(video_id: str, source: str = "pass2", *, progress=No
                         _obs_to_player_dict(ro) for ro in robs if ro.slot is not None
                     ]
                     re["unidentified_players"] = [
-                        _unidentified_player(ro) for ro in robs if ro.slot is None and ro.court_xy is not None
+                        _unidentified_player(ro) for ro in robs if ro.slot is None and ro.court_xy is not None and ro.participant is not False
                     ]
             if f % max(1, int(fps * 0.5)) == 0:
                 tracker.assign_numbers_at_serve(obs)
             e["players"] = [_obs_to_player_dict(o) for o in obs if o.slot is not None]
             unlabelled = [
                 _unidentified_player(o)
-                for o in obs if o.slot is None and o.court_xy is not None
+                for o in obs if o.slot is None and o.court_xy is not None and o.participant is not False
             ]
             if unlabelled:
                 e["unidentified_players"] = unlabelled
             else:
                 e.pop("unidentified_players", None)
+            visual_players = visual.update(frame,e['players']+e.get('unidentified_players',[]),f)
+            if visual_players:
+                e['visual_players'] = visual_players
+            else:
+                e.pop('visual_players',None)
+            reconciler.observe(frame,e)
             if progress and f % 300 == 0:
                 progress(f)
 
