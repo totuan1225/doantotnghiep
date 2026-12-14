@@ -5,7 +5,7 @@ import VideoTransportControls from './components/VideoTransportControls.jsx'
 import RallySelector from './components/RallySelector.jsx'
 import PlayerHeatmap from './components/PlayerHeatmap.jsx'
 import FullscreenPlaybackControls from './components/FullscreenPlaybackControls.jsx'
-import ScoreReviewPanel from './components/ScoreReviewPanel.jsx'
+import PickleballScoreCalculator from './components/PickleballScoreCalculator.jsx'
 import {
   filterExcludedFeedback,
   formatMatchDurationVi,
@@ -558,13 +558,14 @@ export default function VideoAnalysisWorkspace({
               <strong>Số pha thắng có bằng chứng</strong>
               <div style={{ color: 'var(--st-text-dim)' }}>
                 Xác định {matchSummary?.determinedRallies ?? 0} / {matchSummary?.totalRallies ?? segments.length} pha.
-                {' '}Đây là thống kê pha thắng, chưa phải điểm số trận đấu.
+                {' '}Đây là số pha thắng, không phải điểm trận đấu.
               </div>
             </div>
 
-            <ScoreReviewPanel videoId={videoId} summary={matchSummary} fps={fps} onSeek={seekVideo} />
+            <PickleballScoreCalculator videoId={videoId} summary={matchSummary} />
 
-            {/* TEAM A vs TEAM B SCOREBOARD */}
+            <div className="studio-kpi-label" style={{ marginTop: 2 }}>SỐ PHA THẮNG ĐƯỢC AI XÁC ĐỊNH</div>
+            {/* Rally wins are evidence counts, kept separate from the rules-based score above. */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div className="studio-team-pill-row is-a">
                 <div>
@@ -593,7 +594,7 @@ export default function VideoAnalysisWorkspace({
 
             <div className="studio-subcard" style={{ background: 'var(--st-surface-lowest)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, textTransform: 'uppercase' }}>
-                <span style={{ color: 'var(--st-text-dim)' }}>Tỷ lệ trong {matchSummary?.determinedRallies ?? 0} pha xác định</span>
+                <span style={{ color: 'var(--st-text-dim)' }}>Tỷ lệ pha thắng đã xác định</span>
                 <span style={{ color: 'var(--st-primary)' }} className="studio-num">
                   {teamATotalScore > 0 ? `${teamASharePct}% / ${100 - teamASharePct}%` : 'Chưa xác định'}
                 </span>
