@@ -277,3 +277,14 @@
   4. Tách `allow_fallback=False` ở `coaching.build_report()` khỏi luồng API nút **"Tạo lại AI"** (`strict=true` trên `POST /api/rally-analysis/{video_id}/coaching-report`) để lỗi thiếu/sai key báo thẳng về UI thay vì âm thầm ghi đè report cũ bằng nhận xét mẫu tĩnh.
 - **Lý do & ảnh hưởng**:
   - Người dùng đổi Base URL, API Key và Model trực tiếp trên web mà không phải sửa `.env` hay khởi động lại server; toàn bộ 3 điểm AI (`coaching.py`, `reporter.py`, `chat.py`) chuyển dùng cùng cấu hình; vẫn bảo toàn toàn bộ unit test `SYSTEM` và mock Anthropic cũ.
+
+## DEC-0008 — Gemini video review là opt-in, bounded và candidate-only
+
+- Ngày 2026-12-15. Liên quan task [X.75](../tasks/X.75.md).
+- **Quyết định**:
+  1. Dùng Google Gemini Developer API (`gemini-3.8-flash`) qua SDK server-side. Khóa chỉ lấy từ `.env`/environment; tính năng tắt mặc định. GET chỉ đọc cache; chỉ POST sau khi người dùng đồng ý gửi video.
+  2. Thử 30 giây đầu trước. Chỉ mở phân tích cả video sau khi pilot sẵn sàng; video full bị giới hạn thời lượng/kích thước cấu hình được. Cache theo video và scope; kết quả token lưu lại; giới hạn mặc định 3 yêu cầu/tài khoản và 30/project trong cửa sổ 24 giờ.
+  3. Xóa file tải lên Google sau request khi API cho phép. Không log key hoặc lỗi provider thô. Người thắng do Gemini gợi ý không được tính vào tỉ số đến khi người dùng xác nhận/chỉnh sửa; luật, đội giao và điểm đầu lưu riêng trên backend.
+  4. Không dùng số RPM/TPM/RPD của Gemini Transcribe để dự toán model video. Hạn mức quota thật xem trong AI Studio; free-tier có điều khoản dữ liệu riêng và không nên dùng cho video riêng tư nếu chủ video chưa đồng ý.
+- **Lý do & ảnh hưởng**:
+  - Hạn chế gọi API ngoài ý muốn và chi phí tăng do tải lại trang; tránh biến một dự đoán hình ảnh chưa được kiểm chứng thành điểm chính thức. Chi tiết token/giới hạn phụ thuộc model/project; live pilot bắt buộc trước khi mở toàn video.

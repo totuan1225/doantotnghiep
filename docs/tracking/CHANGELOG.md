@@ -1,5 +1,21 @@
 # Changelog PickleIQ
 
+## X.75 · Rút gọn khu vực điểm số trong Studio
+
+2026-12-16 · [Hồ sơ X.75](../tasks/X.75.md). Khu vực điểm số chỉ còn bảng số pha thắng Đội A/Đội B và tỷ lệ pha đã xác định; gỡ bộ điều khiển điểm thủ công và giao diện gửi video Gemini khỏi màn hình chính. Bảng tiếp tục thể hiện pha thắng có bằng chứng, không phải tỉ số trận đấu.
+
+## X.75 · Sửa timeout và chẩn đoán lỗi Gemini video dài
+
+2026-12-15 · [Hồ sơ X.75](../tasks/X.75.md), [BUG-0098](BUGS.md#bug-0098). Tăng timeout Gemini có cấu hình lên 15 phút, phân loại mã HTTP qua `APIError.code`, log status đã lọc và cập nhật tiến độ qua upload/xử lý/generation. Python compile, kiểm tra phân loại giả lập và frontend build PASS; không gửi lại video.
+
+## X.75 · Sửa lỗi kiểm tra Gemini SDK trước khi chạy phân tích
+
+2026-12-15 · [Hồ sơ X.75](../tasks/X.75.md), [BUG-0097](BUGS.md#bug-0097). Kiểm tra `google.genai` trong endpoint trước khi tạo job/ghi hạn mức; thêm preflight `.venv` khi chạy `npm run dev`; hiển thị hướng dẫn cho lỗi `sdk_missing`. `py_compile`, SDK import và frontend build PASS. Chưa gọi Gemini hoặc gửi video.
+
+## X.74 — Viết lại luồng hoạt động
+
+2026-12-14 · [Hồ sơ X.74](../tasks/X.74.md). Viết lại mục 1.1 của tài liệu luồng workspace bằng sơ đồ text và bảng bốn bước, thêm nhánh lỗi/xem lại và đường đi dữ liệu người/vị trí/bóng. Đồng bộ mục 1.7 với hợp đồng chất lượng thống kê hiện hành. Kiểm tra code fences, 27 liên kết và diff: PASS. Chỉ thay đổi tài liệu.
+
 Mỗi mục có ngày, ID task, thay đổi, kết quả kiểm tra và liên kết hồ sơ. Thêm mục mới nhất ở đầu. Ghi ID các bug đã sửa nếu có.
 
 ## X.72 — Chặn thống kê thiếu bằng chứng và đồng nhất API/UI/export

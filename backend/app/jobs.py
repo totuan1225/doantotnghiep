@@ -11,6 +11,8 @@ shorter jobs queued behind it. So the runner supports:
     worker), and
   - superseding: re-queuing the same (video, kind) cancels the prior pending
     request instead of stacking a duplicate.
+Gemini video review also uses this queue so uploads and provider calls are
+asynchronous and cancellable like the existing analysis stages.
 The API also reports each job's position in the queue so "queued" never looks
 like "frozen".
 """
@@ -275,3 +277,6 @@ class JobRunner:
 
 
 runner = JobRunner()
+# Gemini file uploads and inference are network-bound and must not occupy the
+# single CV worker that serializes GPU/CPU Pass 1 and Pass 2 jobs.
+gemini_runner = JobRunner()

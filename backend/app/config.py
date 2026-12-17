@@ -201,6 +201,20 @@ OPENAI_VISION_ENABLED = os.getenv("OPENAI_VISION_ENABLED", "false").strip().lowe
 )
 COACHING_LANGUAGE = os.getenv("COACHING_LANGUAGE", "vi").strip().lower() or "vi"
 
+# Optional, explicit Gemini video review for rally outcomes. The key remains
+# server-side; this feature is disabled until an operator configures it.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_VIDEO_MODEL = os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.8-flash").strip()
+GEMINI_VIDEO_ENABLED = os.getenv("GEMINI_VIDEO_ENABLED", "false").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+GEMINI_VIDEO_MAX_SECONDS = max(30, min(900, int(os.getenv("GEMINI_VIDEO_MAX_SECONDS", "600"))))
+GEMINI_VIDEO_MAX_BYTES = max(50_000_000, int(os.getenv("GEMINI_VIDEO_MAX_BYTES", str(2_000_000_000))))
+GEMINI_REQUEST_TIMEOUT_MS = max(60_000, min(1_800_000, int(os.getenv("GEMINI_REQUEST_TIMEOUT_MS", "900000"))))
+GEMINI_FILE_PROCESSING_TIMEOUT_S = max(180, min(1_800, int(os.getenv("GEMINI_FILE_PROCESSING_TIMEOUT_S", "900"))))
+GEMINI_VIDEO_DAILY_CALLS_PER_USER = max(1, int(os.getenv("GEMINI_VIDEO_DAILY_CALLS_PER_USER", "3")))
+GEMINI_VIDEO_DAILY_CALLS_PER_PROJECT = max(1, int(os.getenv("GEMINI_VIDEO_DAILY_CALLS_PER_PROJECT", "30")))
+
 for _d in (DATA_DIR, VIDEO_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 

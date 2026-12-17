@@ -29,6 +29,8 @@ def compute_pickleball_score(
     match_type: str = 'doubles',
     initial_team_a_score: int = 0,
     initial_team_b_score: int = 0,
+    initial_server_number: int | None = None,
+    mode: str = 'side_out',
 ) -> PickleballScoreState:
     """Compute Pickleball side-out score from ordered rally winners.
 
@@ -59,7 +61,9 @@ def compute_pickleball_score(
     score_a = initial_team_a_score
     score_b = initial_team_b_score
     serving = initial_serving_team
-    server_num = 2 if match_type == 'doubles' else 1
+    server_num = 1 if match_type == 'singles' else (
+        initial_server_number if initial_server_number in (1, 2) else 2
+    )
     determined = 0
     broken_chain = False
 
@@ -68,6 +72,15 @@ def compute_pickleball_score(
             broken_chain = True
             continue
         determined += 1
+        if mode == 'rally':
+            if winner == 'team_a':
+                score_a += 1
+            else:
+                score_b += 1
+            if serving and winner != serving:
+                serving = winner
+                server_num = 1
+            continue
         if broken_chain:
             # Cannot reliably advance side-out state after an unknown rally.
             continue

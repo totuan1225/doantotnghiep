@@ -179,6 +179,8 @@ export const api = {
     authFetch(`/api/rally-analysis/${id}/selections/${selectionId}/process`, { method: 'POST' }).then(j),
   processSelections: (id) =>
     authFetch(`/api/rally-analysis/${id}/process-selections`, { method: 'POST' }).then(j),
+  processCoverageGaps: (id) =>
+    authFetch(`/api/rally-analysis/${id}/process-coverage-gaps`, { method: 'POST' }).then(j),
 
   getCoachingReport: (id, options) => authFetch(`/api/rally-analysis/${id}/coaching-report`, options).then(j),
   getCoachingDebug: (id, focus) =>
@@ -186,6 +188,23 @@ export const api = {
   getContactEvents: (id) => authFetch(`/api/rally-analysis/${id}/contact-events`).then(j),
   getReportStats: (id) => authFetch(`/api/rally-analysis/${id}/report-stats`).then(j),
   getMatchSummary: (id, options) => authFetch(`/api/rally-analysis/${id}/match-summary`, options).then(j),
+  getPickleballScoreSettings: (id) => authFetch(`/api/rally-analysis/${id}/score-settings`).then(j),
+  savePickleballScoreSettings: (id, settings) =>
+    authFetch(`/api/rally-analysis/${id}/score-settings`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings),
+    }).then(j),
+  getGeminiScoreAnalysis: (id, scope = 'pilot') =>
+    authFetch(`/api/rally-analysis/${id}/score-analysis?scope=${encodeURIComponent(scope)}`).then(j),
+  startGeminiScoreAnalysis: (id, scope, force = false) =>
+    authFetch(`/api/rally-analysis/${id}/score-analysis`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope, force }),
+    }).then(j),
+  reviewGeminiScoreCandidate: (id, rallyId, winnerTeam) =>
+    authFetch(`/api/rally-analysis/${id}/score-analysis/reviews/${encodeURIComponent(rallyId)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ winner_team: winnerTeam }),
+    }).then(j),
   getTrajectories: (id) => authFetch(`/api/rally-analysis/${id}/trajectories`).then(j),
   generateCoachingReport: (id, options = {}) => {
     const { focus = null, model = null, strict = false, ...fetchOpts } = options || {}

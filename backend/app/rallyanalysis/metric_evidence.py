@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from pathlib import Path
 
@@ -222,7 +223,8 @@ def observed_event_winner(entries, start, end, calibration, fps):
     return None, None, 'terminal_not_confirmed'
 
 
-def compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, terminals, calibration, stroke_source=None):
+def compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, terminals, calibration,
+                             stroke_source=None, review_intervals=None):
     from .match_summary import _anchor_team_rosters, _position_samples, _player_motion_metrics
     fps = float(video.get('fps') or 30)
     anchor_a, anchor_b = _anchor_team_rosters(rallies, overlays_by_rally)
@@ -243,7 +245,26 @@ def compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, termina
     from .stroke_evidence import detect_strokes
     source=stroke_source if stroke_source is not None else sorted(
         {e['f']:e for sub in overlays_by_rally.values() for e in sub}.values(),key=lambda e:e['f'])
-    strokes=detect_strokes(source,[dict(id=r['id'],start_frame=r['start_frame'],end_frame=measurement_ends[r['id']]) for r in rallies],fps)
+    review_intervals=list(review_intervals or [])
+    source_frames=sorted(e['f'] for e in source if type(e.get('f')) is int)
+    processed_review_intervals=[]
+    for window in review_intervals:
+        lo=bisect_left(source_frames,window['start_frame'])
+        hi=bisect_right(source_frames,window['end_frame'])
+        if lo<hi:
+            processed_review_intervals.append(window)
+    intervals=[dict(id=r['id'],start_frame=r['start_frame'],end_frame=measurement_ends[r['id']]) for r in rallies]
+    intervals.extend(processed_review_intervals)
+    strokes=detect_strokes(source,sorted(intervals,key=lambda item:(item['start_frame'],item['end_frame'])),fps)
+    unassigned_contacts=[]
+    for window in processed_review_intervals:
+        review_id=window['id']
+        for event in strokes.get(review_id,[]):
+            unassigned_contacts.append(dict(
+                review_id=review_id, start_frame=window['start_frame'], end_frame=window['end_frame'],
+                frame=event['frame'], player_id=event.get('player_id'),
+                evidence_score=event.get('evidence_score'), source=event.get('source'),
+                review_status='candidate_not_counted'))
     for rally in rallies:
         rid = rally['id']; start, end = rally['start_frame'], rally['end_frame']
         canonical_end=cutoffs.get(rid,end)
@@ -313,8 +334,13 @@ def compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, termina
     recognized=sum(counts)
     overall='estimated' if recognized and valid_distances else 'partial' if recognized or valid_distances else 'needs_review'
     quality = dict(version=1, status=overall,
-                   shots=dict(status='estimated' if recognized else 'unknown', reason='trajectory_and_racket_hand' if recognized else 'racket_contacts_not_fully_verified',
-                              source='trajectory_pose_v1',rallies_with_events=sum(c>0 for c in counts),total_rallies=total),
+                   shots=dict(status='estimated' if recognized else 'unknown',
+                              reason='selected_rally_spans_only' if recognized else 'racket_contacts_not_fully_verified',
+                              source='trajectory_pose_v1', scope='selected_rally_spans',
+                              rallies_with_events=sum(c>0 for c in counts),total_rallies=total,
+                              unassigned_activity_regions=len(review_intervals),
+                              unassigned_regions_with_pass2=len(processed_review_intervals),
+                              unassigned_contact_candidates=len(unassigned_contacts)),
                    outcomes=dict(status='supported' if total and determined==total else 'partial' if determined else 'unknown',
                                  confirmed=determined, total=total),
                    distance=dict(status=('estimated' if coverage[primary]>=.85 else 'partial') if valid_distances else 'unknown',
@@ -350,4 +376,5 @@ def compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, termina
                 primary_player_distance_m=valid_distances.get(primary), player_distances_m=valid_distances,
                 player_tracking_coverage=coverage,
                 forward_pressure_pct=None, finishing_ability_pct=None,
-                metric_quality=quality, outcome_evidence=outcomes, rally_metrics=rows)
+                metric_quality=quality, outcome_evidence=outcomes, rally_metrics=rows,
+                unassigned_contact_candidates=unassigned_contacts)

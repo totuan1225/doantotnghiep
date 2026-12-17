@@ -1,5 +1,23 @@
 # Sổ bug PickleIQ
 
+## BUG-0099 — Shot candidates ngoài selected rally spans không được rà cùng toàn video
+
+- Reported 2026-12-16, severity high, `IN_PROGRESS`, [X.76](../tasks/X.76.md). Public summary chỉ đếm contact estimates bên trong rally spans. Pass 1 tìm hoạt động ngoài spans cho score coverage, nhưng các vùng đó không được kiểm contact candidates; Pass2 source reader còn dừng tại end frame của rally cuối.
+- Expected: đọc timeline tới frame cuối video; vùng activity ngoài spans tạo candidates riêng cho review, không tự thêm vào rally hoặc shot total. Shot metrics phải hiển thị đúng phạm vi/ước tính và trạng thái coverage.
+- Fix applied: full-timeline summary and separate Pass2 coverage overlay, with auto-queue and a backfill endpoint. Human coverage reviews persist `play`/`non_play` labels and confirmed shot additions. For videopick8, 8/8 regions were reviewed (1 play/fault with one manually confirmed shot, 7 non-play); summary now reports 109 estimated shots across 24 detected spans. Remaining: expose review controls in the UI and validate this workflow on other clips; automated contact totals remain estimates.
+
+## BUG-0097 — Gemini reports `sdk_missing` after the request is queued
+
+- Reported 2026-12-15, severity medium, `OPEN`, [X.75](../tasks/X.75.md). The saved Gemini pilot job for `videopick8.mp4` failed at 5% with `sdk_missing`; `google.genai` imports in `backend/.venv` but is absent from system Python. The API currently queues work and records daily usage before the worker imports the SDK, so a local environment failure looks like a provider attempt and consumes quota.
+- Expected: check the SDK in the same backend interpreter before creating a job or usage record; the dev entry point should fail with an install hint if the required SDK is absent. A missing SDK must not consume Gemini quota.
+- Fix applied: SDK loader reports the active interpreter; the endpoint checks it before quota reservation/job creation; `dev.ps1` checks the project `.venv` before starting; Studio explains how to restart after a saved `sdk_missing` failure. Preserved the failed job and usage audit row. Python compile, SDK import and frontend build pass; endpoint quota behavior still needs a live backend verification. Status remains `IN_PROGRESS`.
+
+## BUG-0098 — Full-video Gemini review fails after about five minutes with a generic provider error
+
+- Reported 2026-12-15, severity high, `OPEN`, [X.75](../tasks/X.75.md). The `full` job for `videopick8.mp4` ran 298.4 seconds and then failed at 5% as `provider_error`; the earlier 30-second pilot succeeded. No response token usage was recorded. The full-video exception detail was discarded, so its exact cause cannot be recovered from the saved job.
+- Evidence: `google-genai` `APIError` exposes the HTTP code as `.code`, while the integration only checks `.status_code`, so rate limits and HTTP failures collapse into `provider_error`. The elapsed time is consistent with a provider request timeout but does not by itself prove that was the cause.
+- Fix applied: configurable 15-minute SDK request/file-processing timeouts; stable classification reads Google SDK `.code`, status name, and timeout exceptions; logs only exception class and sanitized HTTP/provider status; jobs report upload, remote processing, and generation stages. Preserved the failed attempt's usage record. `py_compile`, synthetic 429/timeout/request-rejection classification checks, and frontend build pass. The original failure's exact provider response cannot be recovered. Status `IN_PROGRESS` pending a future provider run.
+
 ## BUG-0096 — Guard thống kê làm mất chức năng đo mà chưa có nguồn thay thế
 
 - 2026-12-10, mức cao, `OPEN`, [X.73](../tasks/X.73.md). Sau X.72 public total_shotsluônnull, calibrationgatefail chặn190m, chỉ2outcomes; người dùng thấy bảng gầntrống. Guard phản ánh chưa đủ chắc chắn nhưng chưa xử lý cách đo. Hướng sửa trước triển khai: refit local court lines cho measurement, contact image/wrist evidence có frame audit, dùng estimated/partial rõphạmvi thay vì fake exact hoặc blanketnull, đồng bộAPI/UI/export và bảo vệ24bounds/source9clip. BUG-0089 calibration liên quan vẫnOPEN.

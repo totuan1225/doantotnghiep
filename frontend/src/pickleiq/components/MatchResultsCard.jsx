@@ -26,6 +26,11 @@ export default function MatchResultsCard({ summary, loading = false }) {
     ? `${Math.round(summary.primaryPlayerDistanceMeters)} m`
     : '—'
   const showSparseNote = !loading && (summary?.totalRallies || 0) > 0 && (summary?.determinedRallies || 0) === 0
+  const coverageCandidates = summary?.rallyCoverage?.candidates || []
+  const coverageNotProcessed = coverageCandidates.filter((candidate) => ['not_processed','partial'].includes(candidate.pass2_status)).length
+  const confirmedGapShots = Number(summary?.metricQuality?.shots?.manual_confirmed_gap_shots || 0)
+  const reviewedRegions = Number(summary?.rallyCoverage?.reviewed_candidate_count || 0)
+  const excludedRegions = Number(summary?.rallyCoverage?.excluded_non_play_region_count || 0)
 
   return (
     <section className="pickleiq-match-card" aria-labelledby="pickleiq-match-results-title">
@@ -78,11 +83,11 @@ export default function MatchResultsCard({ summary, loading = false }) {
           <span className="pickleiq-match-metric-value">{totalRalliesText}</span>
         </div>
         <div className="pickleiq-match-metric-tile">
-          <span className="pickleiq-match-metric-label">Tổng cú đánh</span>
+          <span className="pickleiq-match-metric-label">Cú đánh ước tính{confirmedGapShots ? ' + xác nhận thủ công' : ' trong pha đã nhận diện'}</span>
           <span className="pickleiq-match-metric-value">{totalShotsText}</span>
         </div>
         <div className="pickleiq-match-metric-tile">
-          <span className="pickleiq-match-metric-label">TB cú / pha</span>
+          <span className="pickleiq-match-metric-label">TB cú / pha đã nhận diện</span>
           <span className="pickleiq-match-metric-value">{avgShotsText}</span>
         </div>
         <div className="pickleiq-match-metric-tile">
@@ -106,7 +111,7 @@ export default function MatchResultsCard({ summary, loading = false }) {
           <dd>{distanceText}</dd>
         </div>
         <div className="pickleiq-match-detail-row">
-          <dt>Tổng cú đánh</dt>
+          <dt>Cú đánh ước tính</dt>
           <dd>{summary?.totalShots != null ? totalShotsText : 'Chưa xác định'}</dd>
         </div>
         <div className="pickleiq-match-detail-row">
@@ -118,6 +123,20 @@ export default function MatchResultsCard({ summary, loading = false }) {
       {showSparseNote && (
         <p className="pickleiq-match-note">
           Chưa đủ bằng chứng để xác định tổng cú đánh và kết quả toàn trận.
+        </p>
+      )}
+      {(summary?.totalShots != null || coverageCandidates.length > 0) && (
+        <p className="pickleiq-match-note">
+          {summary?.totalShots != null
+            ? confirmedGapShots
+              ? `Đã cộng ${confirmedGapShots} cú đánh được xác nhận thủ công ngoài pha; tổng còn là ước tính.`
+              : 'Chỉ tính ứng viên trong các pha đã nhận diện; chưa xác nhận tổng cú đánh toàn video.'
+            : 'Có hoạt động ngoài các pha đã nhận diện; chưa thể chốt tổng cú đánh.'}
+          {coverageCandidates.length > 0
+            ? reviewedRegions
+              ? ` Đã phân loại ${reviewedRegions}/${coverageCandidates.length} vùng; ${excludedRegions} vùng được loại khỏi thi đấu${coverageNotProcessed ? `, ${coverageNotProcessed} vùng chưa chạy Pass 2.` : '.'}`
+              : ` Còn ${coverageCandidates.length} vùng hoạt động cần rà${coverageNotProcessed ? `, ${coverageNotProcessed} vùng chưa chạy Pass 2.` : '.'}`
+            : ''}
         </p>
       )}
     </section>

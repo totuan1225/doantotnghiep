@@ -77,6 +77,15 @@ export default function StudioApp({ user, onLogout, onOpenAdmin, onSwitchToTesti
     }
   }, [])
 
+  const refreshMatchSummary = useCallback(async (videoId) => {
+    const summary=await api.getMatchSummary(videoId)
+    setActiveVideoId((current) => {
+      if (current===videoId) setRawSummary(summary)
+      return current
+    })
+    return summary
+  }, [])
+
   const refreshClipsList = useCallback(async ({ autoSelectFirst = false } = {}) => {
     try {
       const list = await listPastClips()
@@ -395,6 +404,7 @@ export default function StudioApp({ user, onLogout, onOpenAdmin, onSwitchToTesti
                 setVideoTipTarget(null)
               }}
               onSwitchClip={(clip) => hydrateReadyClip(clip.id)}
+              onRefreshMatchSummary={refreshMatchSummary}
               onStartUpload={startFreshUpload}
               llmSettings={llmSettings}
               regeneratingCoaching={regeneratingCoaching}

@@ -17,7 +17,7 @@ from .. import db, pipeline, player_identities, results_export, self_stop, stora
 from ..config import RUN_PROCESSING, STORAGE_BACKEND, VIDEO_DIR
 from ..cv.mp4_faststart import ensure_faststart
 from ..cv.video_io import probe
-from ..jobs import runner
+from ..jobs import gemini_runner, runner
 
 log = logging.getLogger("api.media")
 
@@ -145,7 +145,7 @@ def get_video(video_id: str):
         jobs = con.execute(
             "SELECT * FROM jobs WHERE video_id=? ORDER BY created_at DESC", (video_id,)
         ).fetchall()
-    positions = runner.queue_positions()
+    positions = {**runner.queue_positions(), **gemini_runner.queue_positions()}
     out_jobs = []
     for j in db.rows_to_dicts(jobs):
         j["queue_ahead"] = positions.get(j["id"]) if j["status"] == "queued" else None
@@ -230,6 +230,7 @@ def delete_video(video_id: str):
         if row is None:
             raise HTTPException(404, "video not found")
         runner.cancel_video(video_id)
+        gemini_runner.cancel_video(video_id)
         db.delete_video_rows(video_id, con=con)
 
     if STORAGE_BACKEND == "s3":
@@ -371,12 +372,12 @@ def poll_cloud_windows(video_id: str):
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(job_id: str):
-    return {"cancelled": runner.cancel(job_id)}
+    return {"cancelled": runner.cancel(job_id) or gemini_runner.cancel(job_id)}
 
 
 @router.post("/videos/{video_id}/cancel")
 def cancel_video_jobs(video_id: str):
-    return {"cancelled": runner.cancel_video(video_id)}
+    return {"cancelled": runner.cancel_video(video_id) + gemini_runner.cancel_video(video_id)}
 
 
 class SelfStopIn(BaseModel):
