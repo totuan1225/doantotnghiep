@@ -1,5 +1,9 @@
 # Changelog PickleIQ
 
+## X.77 · Tách frontend thành repository Git riêng
+
+2026-12-17 · [Hồ sơ X.77](../tasks/X.77.md). Tách lịch sử `frontend/` sang [doadoantotngh2](https://github.com/totuan1225/doadoantotngh2). PickleIQ dùng submodule tại cùng đường dẫn. Thay đổi giao diện Studio đã được đẩy riêng lên `main` tại `474b3ff`.
+
 ## X.75 · Rút gọn khu vực điểm số trong Studio
 
 2026-12-16 · [Hồ sơ X.75](../tasks/X.75.md). Khu vực điểm số chỉ còn bảng số pha thắng Đội A/Đội B và tỷ lệ pha đã xác định; gỡ bộ điều khiển điểm thủ công và giao diện gửi video Gemini khỏi màn hình chính. Bảng tiếp tục thể hiện pha thắng có bằng chứng, không phải tỉ số trận đấu.
