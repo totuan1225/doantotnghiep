@@ -7,6 +7,7 @@
 
 | Mã | Task | Trạng thái | Ngày cập nhật | Bằng chứng hoặc vướng mắc |
 | --- | --- | --- | --- | --- |
+| X.77 | Tách frontend thành Git repository riêng | `DONE` | 2026-12-17 | [Hồ sơ X.77](../tasks/X.77.md) · Submodule trỏ tới `474b3ff` trên `doadoantotngh2/main` |
 | X.76 | Rà cú đánh trên toàn timeline cho mọi video | `IN_PROGRESS` | 2026-12-16 | [Hồ sơ X.76](../tasks/X.76.md) · Pass2 scan gaps, lưu 8 review nhãn cho videopick8; cú thứ 109 đã cộng vào estimate (24 pha); còn làm UI review flow cho clip kh?c |
 | X.73 | Khôi phục thống kê đo từ ảnh sau guard làm trống bảng | `IN_PROGRESS` | 2026-12-10 | [Hồ sơ X.73](../tasks/X.73.md) · Localpaintfitđãquaholdout; measurement/contactsourceaudit, khôngkhôiphụcsốcũbằngfallback |
 | X.72 | Sửa công bố thống kê thiếu bằng chứng sau phân tích | `DONE` (guard) | 2026-12-10 | [Hồ sơ X.72](../tasks/X.72.md) · BUG-0091–0095CLOSED;206tests/6fixtures/build/10Chrome/HTTPPASS;9sourcegiữnguyên;clipstatsvẫnneeds_review,chưaxácnhậntổngcú/quãngđườngthực |

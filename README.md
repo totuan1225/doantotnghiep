@@ -8,7 +8,7 @@ Phần mô tả kỹ thuật gốc được giữ bên dưới. Dùng các lện
 thay vì các script setup cũ được nhắc ở phần tổng quan:
 
 ```powershell
-git clone https://github.com/totuan1225/doantotnghiep.git
+git clone --recurse-submodules https://github.com/totuan1225/doantotnghiep.git
 cd doantotnghiep
 Copy-Item .env.example .env
 npm.cmd install
