@@ -35,7 +35,8 @@ def queue_pass2_on_cloud(video_id: str, request: dict) -> dict:
     payload = {**request, "video_id": video_id, "requested_at": db.now()}
     storage_s3.upload_pass2_request(video_id, payload)
     _upsert_mirror_job(video_id, "pass1", "done", "")
-    _upsert_mirror_job(video_id, "pass2", "queued",
+    job_kind="pass2_coverage" if request.get("mode")=="coverage" else "pass2"
+    _upsert_mirror_job(video_id, job_kind, "queued",
                        "waiting for cloud worker to run Pass 2")
     return {"queued_for_cloud": True, "job_id": None}
 
@@ -97,7 +98,7 @@ def mirror_cloud_chain_status(video_id: str, chain_status: dict[str, dict]) -> N
     displaying. Stages still 'not_run' on the cloud are left alone rather
     than overwritten, so an earlier optimistic mark_cloud_pass2_active nudge
     (below) isn't clobbered back to nothing before the real status lands."""
-    for kind in ("pass1", "pass2", "contacts"):
+    for kind in ("pass1", "pass2", "pass2_coverage", "contacts"):
         info = chain_status.get(kind)
         if not info or info["status"] == "not_run":
             continue
@@ -400,6 +401,16 @@ def _build_do_pass2(video_id: str, params: dict,
                                                        "message": f"{type(exc).__name__}: {exc}"}})
             raise
         _refine_after_pass2(video_id)
+        # Pass 1 covers the complete clip. Queue an isolated supplemental
+        # Pass 2 job for unassigned activity, without overwriting accepted rallies.
+        try:
+            coverage_windows=_coverage_gap_windows(video_id)
+            if coverage_windows:
+                runner.submit(video_id,'pass2_coverage',
+                    _build_do_pass2_coverage(video_id,params,coverage_windows))
+        except Exception:
+            log.exception('supplemental Pass 2 coverage scan failed for %s',video_id)
+            handle.update(message='Pass 2 chính hoàn tất; quét vùng ngoài pha chưa đưa vào hàng đợi.')
         # Chained as its own job (not called inline) so it only runs once the
         # jobs table shows this pass2 job as 'done' — see
         # _detect_contacts_after_pass2's docstring.
@@ -414,6 +425,57 @@ def _set_selection_status(selection_id: str, status: str, error_message: str | N
         con.execute(
             "UPDATE coaching_selections SET status=?, error_message=? WHERE id=?",
             (status, error_message, selection_id))
+
+
+def _coverage_gap_windows(video_id: str) -> list[tuple[int, int]]:
+    """Return full-video Pass 1 activity gaps that still lack supplemental Pass 2."""
+    from .rallyanalysis.match_summary import get_match_summary
+
+    summary=get_match_summary(video_id)
+    candidates=(summary.get('rally_coverage') or {}).get('candidates') or []
+    valid=[candidate for candidate in candidates
+           if type(candidate.get('start_frame')) is int
+           and type(candidate.get('end_frame')) is int
+           and candidate['end_frame'] >= candidate['start_frame']]
+    if not any(candidate.get('pass2_status') in ('not_processed','partial') for candidate in valid):
+        return []
+    # run_pass2 replaces its output source per job, so rebuild every candidate
+    # window together instead of deleting already-covered gaps on a retry.
+    return [(int(candidate['start_frame']),int(candidate['end_frame'])) for candidate in valid]
+
+
+def _build_do_pass2_coverage(video_id: str, params: dict,
+                             windows: list[tuple[int, int]]):
+    """Run supplemental Pass 2 in its own overlay source; these are review gaps, not rallies."""
+    player_identities.require_confirmation(video_id)
+
+    def do_pass2_coverage(handle: JobHandle) -> None:
+        _ensure_local_video(video_id)
+        H,cam,_=effective_calibration(video_id)
+        coverage_windows=[(max(0,int(start)),max(0,int(end))) for start,end in windows
+                          if int(end)>=int(start)]
+        if not coverage_windows:
+            handle.update(progress=1.0,message='Không còn vùng hoạt động ngoài pha cần quét.')
+            return
+        try:
+            handle.update(message=f'Pass 2 bổ sung {len(coverage_windows)} vùng hoạt động ngoài pha…')
+            run_pass2(video_id,params,H,cam,handle,source='pass2_coverage',
+                      windows_override=coverage_windows)
+        except JobCancelled:
+            _export_results(video_id,status_override={
+                'pass2_coverage':{'status':'cancelled','message':'cancelled by user'}})
+            storage_s3.cleanup_scratch(video_id)
+            raise
+        except Exception as exc:
+            _export_results(video_id,status_override={
+                'pass2_coverage':{'status':'error','message':f'{type(exc).__name__}: {exc}'}})
+            storage_s3.cleanup_scratch(video_id)
+            raise
+        _export_results(video_id,status_override={
+            'pass2_coverage':{'status':'done','message':f'Processed {len(coverage_windows)} coverage windows'}})
+        storage_s3.cleanup_scratch(video_id)
+
+    return do_pass2_coverage
 
 
 def _build_do_pass2_range(video_id: str, params: dict, selection_id: str,

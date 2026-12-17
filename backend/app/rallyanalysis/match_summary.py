@@ -16,6 +16,7 @@ diagnostics and legacy pure tests, not the API/export path (X.72).
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 import numpy as np
 
 from .. import db
@@ -549,22 +550,151 @@ def get_match_summary(
                                     cutoffs[rally['id']],fps,net)
             if proof is not None:
                 terminals.append(proof)
-    source=reader.read_range(0,max([r['end_frame'] for r in rallies]+[0]))
-    summary = compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, terminals, calibration,stroke_source=source)
-    summary['processed_rallies'] = len(analyzable)
     from ..cv.overlays import OverlayReader
     from .rally_coverage import audit_rally_coverage
     pass1_entries = OverlayReader(video_id, 'pass1').read_range(0, max(0, frame_count - 1))
     checked_homography = calibration.get('homography') if calibration.get('status') == 'passed' else None
     coverage = audit_rally_coverage(rallies, pass1_entries, frame_count, fps,
                                     homography=checked_homography)
+    review_intervals=[]
+    for index,candidate in enumerate(coverage.get('candidates', [])):
+        review_id=f"coverage_candidate_{index + 1}"
+        candidate['review_id']=review_id
+        review_intervals.append(dict(id=review_id,
+            # Keep detector windows to the uncovered evidence cluster itself;
+            # the wider UI window is padded and may overlap a selected rally.
+            start_frame=candidate['first_crossing_frame'],
+            end_frame=candidate['last_crossing_frame']))
+    # Read through the actual clip end. Contact candidates in unassigned
+    # activity are review-only and must never inflate rally shot totals.
+    source_end=max(frame_count-1,max([r['end_frame'] for r in rallies]+[0]))
+    source=reader.read_range(0,source_end)
+    coverage_reader=overlays.OverlayReader(video_id,'pass2_coverage')
+    coverage_source=coverage_reader.read_range(0,source_end)
+    coverage_source_frames=sorted(entry['f'] for entry in coverage_source if type(entry.get('f')) is int)
+    source_by_frame={entry['f']:entry for entry in source if type(entry.get('f')) is int}
+    source_by_frame.update({entry['f']:entry for entry in coverage_source if type(entry.get('f')) is int})
+    source=sorted(source_by_frame.values(),key=lambda entry:entry['f'])
+    summary = compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, terminals,
+        calibration,stroke_source=source,review_intervals=review_intervals)
+    summary['processed_rallies'] = len(analyzable)
+    with db.connect() as con:
+        region_reviews = con.execute(
+            "SELECT start_frame,end_frame,classification,confirmed_shots,note"
+            " FROM coverage_region_reviews WHERE video_id=?", (video_id,)).fetchall()
+    region_review_map = {(r['start_frame'], r['end_frame']): dict(r) for r in region_reviews}
+    contacts_by_review={}
+    for event in summary.pop('unassigned_contact_candidates', []):
+        contacts_by_review.setdefault(event['review_id'], []).append(event)
+    for candidate in coverage.get('candidates', []):
+        candidate['contact_candidates']=contacts_by_review.get(candidate.get('review_id'), [])
+        candidate['contact_candidate_count']=len(candidate['contact_candidates'])
+        lo=bisect_left(coverage_source_frames,candidate['start_frame'])
+        hi=bisect_right(coverage_source_frames,candidate['end_frame'])
+        observed_frames=hi-lo
+        expected_frames=max(1,candidate['end_frame']-candidate['start_frame']+1)
+        candidate['pass2_observed_frames']=observed_frames
+        candidate['pass2_frame_coverage']=round(observed_frames/expected_frames,3)
+        candidate['pass2_status']=('processed' if observed_frames/expected_frames >= .8
+                                   else 'partial' if observed_frames else 'not_processed')
+        review = region_review_map.get((candidate['start_frame'], candidate['end_frame']))
+        if review:
+            candidate['manual_review'] = review
+            candidate['status'] = 'confirmed_play' if review['classification'] == 'play' else 'excluded_non_play'
+            for event in candidate['contact_candidates']:
+                event['review_status'] = ('manually_confirmed' if review['classification'] == 'play'
+                                          else 'excluded_non_play')
+    candidate_list = coverage.get('candidates', [])
+    reviewed_count = sum(c.get('manual_review') is not None for c in candidate_list)
+    unreviewed_candidates = [c for c in candidate_list if not c.get('manual_review')]
+    confirmed_gap_shots = sum(int(c['manual_review']['confirmed_shots'])
+                              for c in candidate_list if c.get('manual_review'))
+    if candidate_list and reviewed_count == len(candidate_list):
+        coverage['status'] = 'reviewed'
+    coverage['reviewed_candidate_count'] = reviewed_count
+    coverage['unreviewed_candidate_count'] = len(unreviewed_candidates)
+    coverage['confirmed_play_region_count'] = sum(
+        c.get('manual_review', {}).get('classification') == 'play' for c in candidate_list)
+    coverage['excluded_non_play_region_count'] = sum(
+        c.get('manual_review', {}).get('classification') == 'non_play' for c in candidate_list)
+    if confirmed_gap_shots:
+        summary['total_shots'] = int(summary.get('total_shots') or 0) + confirmed_gap_shots
+        total_rallies = int(summary.get('total_rallies') or 0)
+        summary['avg_shots_per_rally'] = round(summary['total_shots'] / total_rallies, 1) if total_rallies else None
+        shot_quality = summary['metric_quality']['shots']
+        shot_quality['scope'] = 'selected_rally_spans_plus_human_reviewed_gap_shots'
+        shot_quality['reason'] = 'human_confirmed_gap_shots_added'
+        shot_quality['manual_confirmed_gap_shots'] = confirmed_gap_shots
+        shot_quality['unassigned_activity_regions'] = len(unreviewed_candidates)
+        shot_quality['unassigned_contact_candidates'] = sum(
+            c.get('contact_candidate_count', 0) for c in unreviewed_candidates)
+    if reviewed_count:
+        summary['metric_quality']['shots']['reviewed_activity_regions'] = reviewed_count
     summary['rally_coverage'] = coverage
     summary['metric_quality']['outcomes']['rally_coverage'] = coverage['status']
     # A complete-looking winner list is not a final match score until the
     # full-video Pass 1 timeline has been checked for omitted rallies.
     score = summary.get('pickleball_score')
-    if score and score.get('status') == 'verified':
-        score['status'] = 'needs_review'
+    with db.connect() as con:
+        settings_row = con.execute(
+            "SELECT mode,starting_server,server_number,start_score_a,start_score_b"
+            " FROM pickleball_score_settings WHERE video_id=?", (video_id,),
+        ).fetchone()
+        reviews = con.execute(
+            "SELECT rally_id,winner_team FROM gemini_score_reviews WHERE video_id=?", (video_id,),
+        ).fetchall()
+    review_map = {r['rally_id']: r['winner_team'] for r in reviews}
+    existing_evidence = {str(o['rally_id']): o for o in summary.get('outcome_evidence', [])}
+    for rally_id, winner in review_map.items():
+        existing_evidence[str(rally_id)] = {
+            'rally_id': str(rally_id), 'winner': winner,
+            'source': 'human_reviewed_gemini_candidate',
+        }
+    summary['outcome_evidence'] = sorted(
+        existing_evidence.values(),
+        key=lambda o: next((i for i, r in enumerate(summary.get('rally_metrics', []))
+                            if str(r.get('rally_id')) == str(o.get('rally_id'))), 10**9),
+    )
+
+    # Score is calculated in the backend from explicitly selected rules and
+    # persisted human-reviewed outcomes. The browser may still show an
+    # unpersisted preview while the user edits its score settings.
+    from .pickleball_scoring import compute_pickleball_score
+    settings = dict(settings_row) if settings_row else {
+        'mode': 'side_out', 'starting_server': None, 'server_number': 2,
+        'start_score_a': 0, 'start_score_b': 0,
+    }
+    winner_by_rally = {str(o['rally_id']): o.get('winner') for o in summary['outcome_evidence']}
+    ordered_winners = [winner_by_rally.get(str(r.get('rally_id'))) for r in summary.get('rally_metrics', [])]
+    pb_score = compute_pickleball_score(
+        ordered_winners,
+        initial_serving_team=settings['starting_server'] or 'team_a',
+        match_type=match_type or 'doubles',
+        initial_team_a_score=int(settings['start_score_a']),
+        initial_team_b_score=int(settings['start_score_b']),
+        initial_server_number=int(settings['server_number']),
+        mode=settings['mode'],
+    )
+    starting_server_missing = settings['mode'] == 'side_out' and not settings['starting_server']
+    clip_covered = coverage.get('status') == 'no_unassigned_activity_detected'
+    score_status = pb_score.status
+    if starting_server_missing:
+        score_status = 'unknown'
+    elif pb_score.status == 'verified' and not clip_covered:
+        score_status = 'partial'
+    summary['pickleball_score'] = {
+        'team_a': None if starting_server_missing or pb_score.status == 'unknown' else pb_score.team_a_score,
+        'team_b': None if starting_server_missing or pb_score.status == 'unknown' else pb_score.team_b_score,
+        'serving_team': settings['starting_server'] if starting_server_missing else pb_score.serving_team,
+        'server_number': pb_score.server_number,
+        'status': score_status,
+        'mode': settings['mode'],
+        'determined_rallies': pb_score.determined_rallies,
+        'total_rallies': pb_score.total_rallies,
+        'settings_required': starting_server_missing,
+        'coverage_complete': clip_covered,
+    }
+    summary['pickleball_score_settings'] = settings if settings_row else None
     return summary
 
 

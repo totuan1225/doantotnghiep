@@ -11,6 +11,18 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
+# Make sure the backend starts with the project environment that owns its Python
+# dependencies. In particular, Gemini must be importable before the UI can queue
+# an API job and consume its daily request allowance.
+$backendPython = Join-Path $PSScriptRoot 'backend\.venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $backendPython)) {
+    throw "Backend virtual environment not found at $backendPython. Create backend\.venv and install backend\requirements.txt first."
+}
+$null = & $backendPython -c "import google.genai"
+if ($LASTEXITCODE -ne 0) {
+    throw "Gemini SDK is unavailable in the backend virtual environment. Run: .\backend\.venv\Scripts\python.exe -m pip install -r .\backend\requirements.txt"
+}
+
 $ports = 5173, 8420
 
 # Snapshot the holders of BOTH ports before killing anything: killing one server makes

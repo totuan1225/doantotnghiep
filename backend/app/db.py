@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS videos (
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   video_id TEXT NOT NULL,
-  kind TEXT NOT NULL,               -- fixed: 'pass1' | 'pass2' | 'contacts' | 'learn';
+  kind TEXT NOT NULL,               -- pass1 | pass2 | contacts | learn | score_analysis_*;
                                      -- also per-selection dynamic values
                                      -- 'pass2_range_<selection_id>' (see
                                      -- pipeline._build_do_pass2_range)
@@ -55,6 +55,63 @@ CREATE TABLE IF NOT EXISTS jobs (
   progress REAL DEFAULT 0,
   message TEXT DEFAULT '',
   created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+
+-- Durable Gemini review cache and usage accounting. The API key is never
+-- persisted. The usage log enforces the shared project and per-user budgets.
+CREATE TABLE IF NOT EXISTS gemini_score_analyses (
+  video_id TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('pilot','full')),
+  status TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_version TEXT NOT NULL DEFAULT 'pickleball-rally-review-v1',
+  job_id TEXT,
+  result_json TEXT,
+  usage_json TEXT,
+  error_code TEXT,
+  requested_by TEXT,
+  updated_at REAL NOT NULL,
+  PRIMARY KEY (video_id, scope)
+);
+CREATE TABLE IF NOT EXISTS gemini_video_usage (
+  id TEXT PRIMARY KEY,
+  video_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_tokens INTEGER,
+  output_tokens INTEGER,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gemini_usage_user_time
+  ON gemini_video_usage(user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS gemini_score_reviews (
+  video_id TEXT NOT NULL,
+  rally_id TEXT NOT NULL,
+  winner_team TEXT NOT NULL CHECK (winner_team IN ('team_a','team_b')),
+  reviewed_by TEXT NOT NULL,
+  updated_at REAL NOT NULL,
+  PRIMARY KEY (video_id, rally_id)
+);
+CREATE TABLE IF NOT EXISTS coverage_region_reviews (
+  video_id TEXT NOT NULL,
+  start_frame INTEGER NOT NULL,
+  end_frame INTEGER NOT NULL,
+  classification TEXT NOT NULL CHECK (classification IN ('play','non_play')),
+  confirmed_shots INTEGER NOT NULL DEFAULT 0 CHECK (confirmed_shots >= 0),
+  note TEXT NOT NULL DEFAULT '',
+  updated_at REAL NOT NULL,
+  PRIMARY KEY (video_id, start_frame, end_frame)
+);
+CREATE TABLE IF NOT EXISTS pickleball_score_settings (
+  video_id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL CHECK (mode IN ('side_out','rally')),
+  starting_server TEXT CHECK (starting_server IN ('team_a','team_b')),
+  server_number INTEGER NOT NULL DEFAULT 2 CHECK (server_number IN (1,2)),
+  start_score_a INTEGER NOT NULL DEFAULT 0,
+  start_score_b INTEGER NOT NULL DEFAULT 0,
+  updated_by TEXT NOT NULL,
   updated_at REAL NOT NULL
 );
 
@@ -343,6 +400,7 @@ _ADDED_COLUMNS = [
     ("videos", "coaching_focus", "TEXT"),
     ("videos", "s3_key", "TEXT"),      # set when STORAGE_BACKEND=s3; NULL in local mode
     ("videos", "user_id", "TEXT NOT NULL DEFAULT 'legacy'"),
+    ("gemini_score_analyses", "prompt_version", "TEXT NOT NULL DEFAULT 'pickleball-rally-review-v1'"),
     # Ground-truth ball-event marks (viewer marking mode). NULL event_type =
     # legacy row = plain position mark. in_out is the human's call on a bounce;
     # in_out_suggested is what the homography said at save time; disagree=1
@@ -460,6 +518,8 @@ VIDEO_SCOPED_TABLES = (
     "coaching_selections", "coaching_marks", "tip_feedback",
     "player_identity_confirmations",
     "player_identity_profiles",
+    "gemini_score_analyses", "gemini_score_reviews", "coverage_region_reviews",
+    "pickleball_score_settings",
 )
 
 

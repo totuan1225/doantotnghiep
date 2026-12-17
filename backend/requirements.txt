@@ -20,4 +20,5 @@ ultralytics          # YOLO11-pose + ByteTrack (weights auto-download)
 lapx                 # assignment solver used by the tracker
 anthropic            # discrepancy-analysis / legacy Claude provider
 openai>=1.50.0       # OpenAI-compatible Chat Completions (/v1/chat/completions)
+google-genai>=1.0.0  # Explicit, opt-in Gemini video review for rally outcome candidates
 pyflakes             # undefined-name check, run by scripts/deploy.sh before every deploy

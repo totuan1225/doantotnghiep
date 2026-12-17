@@ -31,6 +31,7 @@ opencv-python
 ultralytics          # YOLO11-pose + ByteTrack (weights auto-download)
 lapx                 # assignment solver used by the tracker
 anthropic            # discrepancy-analysis report only
+google-genai>=1.0.0  # opt-in Gemini video review for rally outcome candidates
 boto3                # EC2: fetches ANTHROPIC_API_KEY from Secrets Manager via instance role
 requests             # EC2: IMDSv2 metadata calls in self_stop.py (already a transitive dep
                      # of ultralytics, but self_stop.py imports it directly so it's pinned here)

@@ -187,9 +187,12 @@ def build_isports_match_json(video_id: str, host_base_url: str = "") -> dict[str
             "processedRallies": summary.get('processed_rallies'),
             "totalShots": summary.get('total_shots'),
             "metricQuality": summary.get('metric_quality'),
+            "rallyCoverage": summary.get('rally_coverage'),
             "scoreKind": summary.get('score_kind','unknown'),
             "determinedRallies": summary.get('determined_rallies',0),
             "outcomeEvidence": summary.get('outcome_evidence',[]),
+            "pickleballScore": summary.get('pickleball_score'),
+            "pickleballScoreSettings": summary.get('pickleball_score_settings'),
             "teamNear": {
                 "label": "Đội Sân Gần (Near)",
                 "color": "Green (#3fa34d)",

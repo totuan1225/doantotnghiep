@@ -1,7 +1,7 @@
 """Rally Analysis & Coaching endpoints. Read-only against rally_labels,
 overlays, ball_corrections/ball_tracks and calibration data — never writes
-to those tables. New tables only: contact_events, coaching_reports,
-coaching_selections, coaching_marks.
+to those tables. Separate derived review tables hold coaching, Gemini score
+candidates, human outcome confirmations and per-video scoring settings.
 
 Endpoints:
   GET  /rally-analysis/health                       liveness check
@@ -16,6 +16,9 @@ Endpoints:
   DEL  /rally-analysis/coaching-marks/{mark_id}      remove a mark
   GET  /rally-analysis/{video_id}/report-stats       forward-momentum / kitchen-arrival / shot-zone aggregate stats
   GET  /rally-analysis/{video_id}/match-summary      match-level scoreboard, shot counts, distance & pressure metrics
+  GET/POST /rally-analysis/{video_id}/score-analysis  cached Gemini candidate review / explicit async request
+  PUT  /rally-analysis/{video_id}/score-analysis/reviews/{rally_id} human-reviewed winner
+  GET/PUT /rally-analysis/{video_id}/score-settings  persisted scoring rule and starting state
   GET  /rally-analysis/{video_id}/trajectories       per-rally 3D ball trajectory samples (ballistic reconstruction)
   GET  /rally-analysis/{video_id}/pass1-candidates   Pass 1 rally_labels rows, as acceptable candidates
   POST /rally-analysis/{video_id}/selections         create coaching_selections rows (accept a Pass 1 rally or draw one)
@@ -29,21 +32,70 @@ any Pass 2 run, so the tracker has an immutable anchor to hold onto.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
+from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from .. import db, llm_client, pipeline, player_identities
-from ..config import RUN_PROCESSING
+from .. import db, llm_client, pipeline, player_identities, storage_s3
+from ..config import (GEMINI_API_KEY, GEMINI_VIDEO_DAILY_CALLS_PER_PROJECT,
+                      GEMINI_VIDEO_DAILY_CALLS_PER_USER, GEMINI_VIDEO_ENABLED,
+                      GEMINI_VIDEO_MAX_SECONDS, GEMINI_VIDEO_MODEL,
+                      RUN_PROCESSING, STORAGE_BACKEND)
 from ..cv import overlays
-from ..jobs import runner
+from ..jobs import JobCancelled, gemini_runner, runner
 from ..learning import params as learned_params
-from ..rallyanalysis import coaching, contact_detect, match_summary, report_stats, trajectory
+from ..rallyanalysis import coaching, contact_detect, gemini_video, match_summary, report_stats, trajectory
 from ..rallyanalysis.contracts import CoachingReport
 from ..rallyanalysis.readiness import covers_rally, readiness_report
 
 router = APIRouter()
+
+
+class GeminiScoreAnalysisIn(BaseModel):
+    scope: str = "pilot"  # first 30 seconds, then full video after reviewing the pilot
+    force: bool = False
+
+
+class GeminiScoreReviewIn(BaseModel):
+    winner_team: str
+
+
+class CoverageRegionReviewIn(BaseModel):
+    start_frame: int
+    end_frame: int
+    classification: str
+    confirmed_shots: int = 0
+    note: str = ""
+
+
+class PickleballScoreSettingsIn(BaseModel):
+    mode: str = "side_out"
+    starting_server: str | None = None
+    server_number: int = 2
+    start_score_a: int = 0
+    start_score_b: int = 0
+
+
+def _gemini_analysis_payload(row):
+    if row is None:
+        return None
+    out = dict(row)
+    out["result"] = json.loads(out.pop("result_json") or "null")
+    out["usage"] = json.loads(out.pop("usage_json") or "null")
+    return out
+
+
+def _attach_gemini_job_progress(payload):
+    if payload and payload.get("job_id"):
+        with db.connect() as con:
+            job = con.execute("SELECT progress,message FROM jobs WHERE id=?", (payload["job_id"],)).fetchone()
+        if job:
+            payload["progress"] = job["progress"]
+            payload["job_message"] = job["message"]
+    return payload
 
 
 def _report_payload(report: CoachingReport) -> dict:
@@ -322,6 +374,240 @@ def get_match_summary(video_id: str, source: str | None = None):
     return match_summary.get_match_summary(video_id, rally_source=source)
 
 
+@router.put("/rally-analysis/{video_id}/coverage-reviews")
+def put_coverage_region_review(video_id: str, body: CoverageRegionReviewIn):
+    """Save a human decision for a Pass 1 activity region outside a rally."""
+    if body.start_frame < 0 or body.end_frame < body.start_frame:
+        raise HTTPException(422, "invalid frame range")
+    if body.classification not in ("play", "non_play"):
+        raise HTTPException(422, "classification must be 'play' or 'non_play'")
+    if body.confirmed_shots < 0 or (body.classification == "non_play" and body.confirmed_shots):
+        raise HTTPException(422, "non-play regions cannot add confirmed shots")
+    summary = match_summary.get_match_summary(video_id)
+    candidate = next((item for item in (summary.get("rally_coverage") or {}).get("candidates", [])
+                      if item.get("start_frame") == body.start_frame
+                      and item.get("end_frame") == body.end_frame), None)
+    if candidate is None:
+        raise HTTPException(404, "coverage region not found")
+    with db.connect() as con:
+        con.execute(
+            "INSERT INTO coverage_region_reviews"
+            " (video_id,start_frame,end_frame,classification,confirmed_shots,note,updated_at)"
+            " VALUES (?,?,?,?,?,?,?) ON CONFLICT(video_id,start_frame,end_frame) DO UPDATE SET"
+            " classification=excluded.classification,confirmed_shots=excluded.confirmed_shots,"
+            " note=excluded.note,updated_at=excluded.updated_at",
+            (video_id, body.start_frame, body.end_frame, body.classification,
+             body.confirmed_shots, body.note.strip(), db.now()))
+    return {"video_id": video_id, "start_frame": body.start_frame,
+            "end_frame": body.end_frame, "classification": body.classification,
+            "confirmed_shots": body.confirmed_shots}
+
+
+@router.get("/rally-analysis/{video_id}/score-settings")
+def get_pickleball_score_settings(video_id: str):
+    with db.connect() as con:
+        row = con.execute("SELECT mode,starting_server,server_number,start_score_a,start_score_b"
+                          " FROM pickleball_score_settings WHERE video_id=?", (video_id,)).fetchone()
+    return {"video_id": video_id, "settings": dict(row) if row else None}
+
+
+@router.put("/rally-analysis/{video_id}/score-settings")
+def put_pickleball_score_settings(video_id: str, request: Request, body: PickleballScoreSettingsIn):
+    if body.mode not in ("side_out", "rally"):
+        raise HTTPException(422, "mode must be 'side_out' or 'rally'")
+    if body.starting_server not in (None, "team_a", "team_b"):
+        raise HTTPException(422, "starting_server must be team_a, team_b, or null")
+    if body.server_number not in (1, 2):
+        raise HTTPException(422, "server_number must be 1 or 2")
+    if not (0 <= body.start_score_a <= 99 and 0 <= body.start_score_b <= 99):
+        raise HTTPException(422, "starting scores must be between 0 and 99")
+    with db.connect() as con:
+        con.execute(
+            "INSERT INTO pickleball_score_settings(video_id,mode,starting_server,server_number,start_score_a,start_score_b,updated_by,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(video_id) DO UPDATE SET"
+            " mode=excluded.mode,starting_server=excluded.starting_server,server_number=excluded.server_number,"
+            " start_score_a=excluded.start_score_a,start_score_b=excluded.start_score_b,"
+            " updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+            (video_id, body.mode, body.starting_server, body.server_number,
+             body.start_score_a, body.start_score_b, request.state.user["id"], db.now()),
+        )
+    return {"video_id": video_id, "settings": body.model_dump()}
+
+
+@router.get("/rally-analysis/{video_id}/score-analysis")
+def get_gemini_score_analysis(video_id: str, scope: str = "pilot"):
+    if scope not in ("pilot", "full"):
+        raise HTTPException(422, "scope must be 'pilot' or 'full'")
+    with db.connect() as con:
+        row = con.execute(
+            "SELECT * FROM gemini_score_analyses WHERE video_id=? AND scope=?",
+            (video_id, scope),
+        ).fetchone()
+        reviews = con.execute(
+            "SELECT rally_id,winner_team FROM gemini_score_reviews WHERE video_id=?",
+            (video_id,),
+        ).fetchall()
+    return {"video_id": video_id, "analysis": _attach_gemini_job_progress(_gemini_analysis_payload(row)),
+            "reviews": {r["rally_id"]: r["winner_team"] for r in reviews}}
+
+
+@router.put("/rally-analysis/{video_id}/score-analysis/reviews/{rally_id}")
+def review_gemini_score_candidate(video_id: str, rally_id: str, body: GeminiScoreReviewIn,
+                                  request: Request):
+    if body.winner_team not in ("team_a", "team_b"):
+        raise HTTPException(422, "winner_team must be 'team_a' or 'team_b'")
+    with db.connect() as con:
+        rows = con.execute(
+            "SELECT result_json FROM gemini_score_analyses WHERE video_id=? AND result_json IS NOT NULL",
+            (video_id,),
+        ).fetchall()
+        if not rows:
+            raise HTTPException(409, "Chưa có kết quả Gemini để xác nhận.")
+        if not any(
+            str(event.get("rally_id")) == rally_id
+            for row in rows for event in json.loads(row["result_json"]).get("events", [])
+        ):
+            raise HTTPException(404, "Không tìm thấy pha bóng trong kết quả Gemini.")
+        con.execute(
+            "INSERT INTO gemini_score_reviews(video_id,rally_id,winner_team,reviewed_by,updated_at)"
+            " VALUES(?,?,?,?,?) ON CONFLICT(video_id,rally_id) DO UPDATE SET"
+            " winner_team=excluded.winner_team,reviewed_by=excluded.reviewed_by,updated_at=excluded.updated_at",
+            (video_id, rally_id, body.winner_team, request.state.user["id"], db.now()),
+        )
+    return {"video_id": video_id, "rally_id": rally_id, "winner_team": body.winner_team}
+
+
+@router.post("/rally-analysis/{video_id}/score-analysis")
+def start_gemini_score_analysis(video_id: str, request: Request, body: GeminiScoreAnalysisIn):
+    """Explicitly sends a pilot or full video to Gemini; GET is always cached/read-only."""
+    if body.scope not in ("pilot", "full"):
+        raise HTTPException(422, "scope must be 'pilot' or 'full'")
+    if not GEMINI_VIDEO_ENABLED or not GEMINI_API_KEY:
+        raise HTTPException(503, "Gemini chưa được cấu hình trên máy chủ.")
+    if not RUN_PROCESSING:
+        raise HTTPException(409, "Phân tích Gemini cần worker xử lý video đang bật.")
+
+    with db.connect() as con:
+        video = con.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()
+        if video is None:
+            raise HTTPException(404, "video not found")
+        existing = con.execute(
+            "SELECT * FROM gemini_score_analyses WHERE video_id=? AND scope=?",
+            (video_id, body.scope),
+        ).fetchone()
+        if existing and existing["status"] in ("queued", "running"):
+            return {"video_id": video_id, "analysis": _attach_gemini_job_progress(_gemini_analysis_payload(existing)), "cached": True}
+        if existing and existing["status"] == "ready" and not body.force:
+            return {"video_id": video_id, "analysis": _attach_gemini_job_progress(_gemini_analysis_payload(existing)), "cached": True}
+
+        # Fail before reserving a daily provider call or creating an async job.
+        try:
+            gemini_video.require_sdk()
+        except gemini_video.GeminiVideoError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+        now = db.now()
+        since = now - 86400
+        con.execute("BEGIN IMMEDIATE")
+        per_user = con.execute(
+            "SELECT COUNT(*) FROM gemini_video_usage WHERE user_id=? AND created_at>=?",
+            (request.state.user["id"], since),
+        ).fetchone()[0]
+        per_project = con.execute(
+            "SELECT COUNT(*) FROM gemini_video_usage WHERE created_at>=?", (since,),
+        ).fetchone()[0]
+        if per_user >= GEMINI_VIDEO_DAILY_CALLS_PER_USER:
+            raise HTTPException(429, "Đã đạt giới hạn Gemini 24 giờ của tài khoản.")
+        if per_project >= GEMINI_VIDEO_DAILY_CALLS_PER_PROJECT:
+            raise HTTPException(429, "Đã đạt giới hạn Gemini 24 giờ của máy chủ.")
+        vrow = dict(video)
+        fps = float(vrow.get("fps") or 30.0)
+        duration = float(vrow.get("frame_count") or 0) / fps
+        if body.scope == "full" and not vrow.get("frame_count"):
+            raise HTTPException(409, "Video thiếu thời lượng để kiểm tra giới hạn gửi Gemini.")
+        if body.scope == "full" and duration > GEMINI_VIDEO_MAX_SECONDS:
+            raise HTTPException(413, f"Video dài hơn giới hạn cấu hình {GEMINI_VIDEO_MAX_SECONDS} giây.")
+        # Use canonical stored rally boundaries as temporal hints for Gemini.
+        from ..cv.overlays import OverlayReader
+        from ..rallyanalysis.readiness import _get_rallies
+        canonical = _get_rallies(video_id, reader=OverlayReader(video_id, "pass2"))
+        if not canonical:
+            raise HTTPException(409, "Chưa có pha Pass 1/Pass 2 để đối chiếu.")
+
+        usage_id = db.new_id()
+        con.execute(
+            "INSERT INTO gemini_video_usage(id,video_id,user_id,scope,model,created_at) VALUES(?,?,?,?,?,?)",
+            (usage_id, video_id, request.state.user["id"], body.scope,
+             GEMINI_VIDEO_MODEL, now),
+        )
+        con.execute(
+            "INSERT INTO gemini_score_analyses(video_id,scope,status,model,prompt_version,result_json,usage_json,error_code,requested_by,updated_at)"
+            " VALUES(?,?, 'queued', ?,?,NULL,NULL,NULL,?,?)"
+            " ON CONFLICT(video_id,scope) DO UPDATE SET status='queued', model=excluded.model,"
+            " prompt_version=excluded.prompt_version,"
+            " job_id=NULL, result_json=NULL, usage_json=NULL, error_code=NULL,"
+            " requested_by=excluded.requested_by, updated_at=excluded.updated_at",
+            (video_id, body.scope, GEMINI_VIDEO_MODEL, gemini_video.PROMPT_VERSION,
+             request.state.user["id"], now),
+        )
+
+    video_path = Path(vrow.get("path") or "")
+    if not video_path.is_file() and STORAGE_BACKEND == "s3" and vrow.get("s3_key"):
+        video_path = storage_s3.download_to_scratch(vrow["s3_key"], video_id)
+    if not video_path.is_file():
+        with db.connect() as con:
+            con.execute("UPDATE gemini_score_analyses SET status='error',error_code='video_unavailable',updated_at=? WHERE video_id=? AND scope=?",
+                        (db.now(), video_id, body.scope))
+        raise HTTPException(409, "Video gốc chưa sẵn sàng trên worker.")
+
+    def run_review(handle):
+        try:
+            with db.connect() as con:
+                con.execute("UPDATE gemini_score_analyses SET status='running',updated_at=? WHERE video_id=? AND scope=?",
+                            (db.now(), video_id, body.scope))
+            handle.update(progress=0.05, message="Đang tải video lên Gemini")
+            result, usage = gemini_video.analyze_video(
+                video_path, body.scope, canonical, fps, GEMINI_VIDEO_MODEL,
+                progress_callback=lambda progress, message: handle.update(
+                    progress=progress, message=message,
+                ),
+            )
+            handle.update(progress=0.95, message="Đang lưu bằng chứng và mức sử dụng")
+            with db.connect() as con:
+                con.execute(
+                    "UPDATE gemini_score_analyses SET status='ready',result_json=?,usage_json=?,error_code=NULL,updated_at=? WHERE video_id=? AND scope=?",
+                    (db.dumps(result), db.dumps(usage), db.now(), video_id, body.scope),
+                )
+                con.execute(
+                    "UPDATE gemini_video_usage SET prompt_tokens=?,output_tokens=? WHERE id=?",
+                    (usage.get("prompt_tokens"), usage.get("output_tokens"), usage_id),
+                )
+            handle.update(progress=1, message="Gemini đã hoàn tất; các kết quả đang ở trạng thái chờ xác nhận")
+        except gemini_video.GeminiVideoError as exc:
+            with db.connect() as con:
+                con.execute("UPDATE gemini_score_analyses SET status='error',error_code=?,updated_at=? WHERE video_id=? AND scope=?",
+                            (exc.code, db.now(), video_id, body.scope))
+            raise
+        except JobCancelled:
+            with db.connect() as con:
+                con.execute("UPDATE gemini_score_analyses SET status='cancelled',error_code='cancelled',updated_at=? WHERE video_id=? AND scope=?",
+                            (db.now(), video_id, body.scope))
+            raise
+        except Exception:
+            with db.connect() as con:
+                con.execute("UPDATE gemini_score_analyses SET status='error',error_code='internal_error',updated_at=? WHERE video_id=? AND scope=?",
+                            (db.now(), video_id, body.scope))
+            raise
+
+    job_id = gemini_runner.submit(video_id, f"score_analysis_{body.scope}", run_review)
+    with db.connect() as con:
+        con.execute("UPDATE gemini_score_analyses SET job_id=?,updated_at=? WHERE video_id=? AND scope=?",
+                    (job_id, db.now(), video_id, body.scope))
+        row = con.execute("SELECT * FROM gemini_score_analyses WHERE video_id=? AND scope=?",
+                          (video_id, body.scope)).fetchone()
+    return {"video_id": video_id, "analysis": _attach_gemini_job_progress(_gemini_analysis_payload(row)), "cached": False}
+
+
 @router.get("/rally-analysis/{video_id}/trajectories")
 def get_trajectories(video_id: str, source: str | None = None):
     """Per-rally ball trajectory samples for the 3D trajectory view:
@@ -509,3 +795,31 @@ def process_selections(video_id: str):
                            pipeline._build_do_pass2_selections(video_id, params, sels))
     return {"video_id": video_id, "job_id": job_id,
             "selection_ids": [s["id"] for s in sels]}
+
+
+@router.post("/rally-analysis/{video_id}/process-coverage-gaps")
+def process_coverage_gaps(video_id: str):
+    """Run Pass 2 only for full-video Pass 1 activity not covered by rally spans."""
+    player_identities.require_confirmation(video_id)
+    windows=pipeline._coverage_gap_windows(video_id)
+    if not windows:
+        return {"video_id":video_id,"status":"already_covered","windows":0}
+
+    with db.connect() as con:
+        active=con.execute(
+            "SELECT id,status FROM jobs WHERE video_id=? AND kind='pass2_coverage'"
+            " AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1",
+            (video_id,)).fetchone()
+    if active:
+        return {"video_id":video_id,"job_id":active['id'],"status":active['status'],
+                "windows":len(windows)}
+
+    if not RUN_PROCESSING:
+        cloud=pipeline.queue_pass2_on_cloud(video_id,{"mode":"coverage","windows":windows})
+        return {"video_id":video_id,"status":"queued","windows":len(windows),**cloud}
+
+    _version,params=learned_params.get_latest()
+    params=pipeline._with_hw_overrides(params)
+    job_id=runner.submit(video_id,"pass2_coverage",
+        pipeline._build_do_pass2_coverage(video_id,params,windows))
+    return {"video_id":video_id,"job_id":job_id,"status":"queued","windows":len(windows)}

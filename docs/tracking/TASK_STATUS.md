@@ -7,6 +7,7 @@
 
 | Mã | Task | Trạng thái | Ngày cập nhật | Bằng chứng hoặc vướng mắc |
 | --- | --- | --- | --- | --- |
+| X.76 | Rà cú đánh trên toàn timeline cho mọi video | `IN_PROGRESS` | 2026-12-16 | [Hồ sơ X.76](../tasks/X.76.md) · Pass2 scan gaps, lưu 8 review nhãn cho videopick8; cú thứ 109 đã cộng vào estimate (24 pha); còn làm UI review flow cho clip kh?c |
 | X.73 | Khôi phục thống kê đo từ ảnh sau guard làm trống bảng | `IN_PROGRESS` | 2026-12-10 | [Hồ sơ X.73](../tasks/X.73.md) · Localpaintfitđãquaholdout; measurement/contactsourceaudit, khôngkhôiphụcsốcũbằngfallback |
 | X.72 | Sửa công bố thống kê thiếu bằng chứng sau phân tích | `DONE` (guard) | 2026-12-10 | [Hồ sơ X.72](../tasks/X.72.md) · BUG-0091–0095CLOSED;206tests/6fixtures/build/10Chrome/HTTPPASS;9sourcegiữnguyên;clipstatsvẫnneeds_review,chưaxácnhậntổngcú/quãngđườngthực |
 | X.71 | Audit độ tin cậy các chỉ số kết quả trận videopick8 | `DONE` (audit) | 2026-12-10 | [Hồ sơ X.71](../tasks/X.71.md) · Screenshot khớp data/công thức;131/190/12–12 là ước tính,56làproxy;BUG-0091–0093OPEN;DB/refine không đổi |
@@ -82,3 +83,6 @@
 | X.48 | Bỏ khoảng trống dưới bộ chọn pha | `DONE` | 2026-12-04 | [Hồ sơ X.48](../tasks/X.48.md) · Hai stack chung, heatmap cách selector16px; build/2fixtures và9nhóm Chrome PASS; BUG-0059 CLOSED |
 | X.49 | Cập nhật tài liệu luồng hoạt động | `DONE` | 2026-12-04 | [Hồ sơ X.49](../tasks/X.49.md) · Sửa file workspace docs/luồng, API/field và giới hạn;5JSON/24links/5anchors PASS, chỉ docs; BUG-0060 CLOSED |
 | X.50 | Giải thích chức năng và đường đi dữ liệu | `DONE` | 2026-12-04 | [Hồ sơ X.50](../tasks/X.50.md) · Mục1.10: bảng12chức năng, sơ đồ nhánh và nguồn dữ liệu UI; JSON/link/anchor/diff PASS, phần API giữ nguyên |
+
+| X.74 | Viết lại luồng hoạt động trong tài liệu workspace | `DONE` | 2026-12-14 | [Hồ sơ X.74](../tasks/X.74.md) · Sơ đồ text, bảng bốn bước, nhánh lỗi/xem lại và quality contract; 27 links/code fences PASS |
+| X.75 | Tính tỉ số từ kết thúc rally và luật pickleball | `BLOCKED` | 2026-12-15 | [Hồ sơ X.75](../tasks/X.75.md) · Sửa BUG-0097/0098: SDK preflight, timeout/classification và tiến độ Gemini; chờ lượt provider xác nhận timeout mới. Còn boundary/terminal CV, audit nhãn, export và regression |

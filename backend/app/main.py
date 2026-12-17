@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from . import db
 from .api import admin, analyze, annotate, auth, authz, chat, media, models, player_identities, rally_analysis, settings
 from .config import RUN_PROCESSING, STORAGE_BACKEND
-from .jobs import runner
+from .jobs import gemini_runner, runner
 from .learning import params as learned_params
 
 logging.basicConfig(level=logging.INFO,
@@ -43,7 +43,11 @@ def startup() -> None:
         con.execute(
             "UPDATE jobs SET status='error', message='server restarted mid-job',"
             " updated_at=? WHERE status IN ('queued','running')", (db.now(),))
+        con.execute(
+            "UPDATE gemini_score_analyses SET status='error',error_code='server_restarted',updated_at=?"
+            " WHERE status IN ('queued','running')", (db.now(),))
     runner.start()
+    gemini_runner.start()
     # EC2-worker-only: discovers videos a RUN_PROCESSING=0 UI-only container
     # uploaded to S3 and starts processing them on THIS instance — see
     # cloud_ingest.py for why this is needed (the S3-upload Lambda trigger

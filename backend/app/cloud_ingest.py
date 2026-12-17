@@ -289,6 +289,21 @@ def _ingest_pass2_request(video_id: str, req: dict) -> None:
         log.info("cloud ingest: full Pass 2 queued for %s job=%s", video_id, job_id)
         return
 
+    if mode == "coverage":
+        windows=[(int(item[0]),int(item[1])) for item in req.get("windows",[])
+                 if isinstance(item,(list,tuple)) and len(item)==2
+                 and type(item[0]) is int and type(item[1]) is int and item[1]>=item[0]]
+        if not windows:
+            log.warning("cloud ingest: coverage Pass 2 request for %s had no valid windows",video_id)
+            storage_s3.claim_pass2_request(video_id)
+            return
+        job_id=runner.submit(video_id,"pass2_coverage",
+            pipeline._build_do_pass2_coverage(video_id,params,windows))
+        storage_s3.claim_pass2_request(video_id)
+        log.info("cloud ingest: coverage Pass 2 queued for %s job=%s (%d windows)",
+                 video_id,job_id,len(windows))
+        return
+
     log.warning("cloud ingest: unknown pass2 request mode %r for %s", mode, video_id)
     storage_s3.claim_pass2_request(video_id)
 
@@ -334,9 +349,9 @@ def _handle_kill_request_video(video_id: str) -> None:
     mid-read on — see storage_s3.download_to_scratch); the UI container
     deliberately leaves the video/results S3 objects alone until this runs,
     so cancel always happens before delete, never racing it."""
-    from .jobs import runner  # local import: same reasoning as _ingest_pass2_request's
+    from .jobs import gemini_runner, runner  # local imports avoid cloud worker startup cycles
     try:
-        cancelled = runner.cancel_video(video_id)
+        cancelled = runner.cancel_video(video_id) + gemini_runner.cancel_video(video_id)
         with db.connect() as con:
             video = con.execute("SELECT s3_key FROM videos WHERE id=?", (video_id,)).fetchone()
             uploaded_video_key = video["s3_key"] if video else None

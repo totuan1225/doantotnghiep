@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import config, db
-from ..jobs import runner
+from ..jobs import gemini_runner, runner
 from .deps import require_role
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_role("ADMIN"))])
@@ -156,7 +156,7 @@ def job_action(job_id: str, action: Literal["cancel", "retry"], body: JobAction,
             if action == "cancel":
                 if job["status"] not in ("queued", "running"):
                     raise HTTPException(409, "Tác vụ đã kết thúc")
-                if not runner.cancel(job_id):
+                if not (runner.cancel(job_id) or gemini_runner.cancel(job_id)):
                     raise HTTPException(409, "Tác vụ không thuộc worker hiện tại hoặc đã kết thúc")
                 result = {"cancel_requested": True}
             else:

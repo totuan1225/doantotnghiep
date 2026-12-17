@@ -23,8 +23,8 @@ from .cv.overlays import chunk_index
 
 log = logging.getLogger("results_export")
 
-_JOB_KINDS = ("pass1", "pass2", "contacts")
-_STAGE_LABELS = {"pass1": "Pass 1", "pass2": "Pass 2", "contacts": "contacts", "coaching": "coaching"}
+_JOB_KINDS = ("pass1", "pass2", "pass2_coverage", "contacts")
+_STAGE_LABELS = {"pass1": "Pass 1", "pass2": "Pass 2", "pass2_coverage": "Pass 2 coverage", "contacts": "contacts", "coaching": "coaching"}
 
 
 def _job_statuses(con: "db.sqlite3.Connection", video_id: str) -> dict[str, dict[str, Any]]:
