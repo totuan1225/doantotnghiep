@@ -173,3 +173,15 @@ if __name__ == "__main__":
                 failures += 1
                 print(f"FAIL {name}: {exc}")
     sys.exit(1 if failures else 0)
+
+
+def test_gap_shots_preserve_unknown_total_and_include_known_zero():
+    from app.rallyanalysis.match_summary import _add_gap_shots
+
+    for total, expected in [(None, None), (0, 3), (5, 8)]:
+        summary = dict(total_shots=total, total_rallies=2, avg_shots_per_rally=None,
+                       metric_quality={'shots': {}})
+        _add_gap_shots(summary, 3, [])
+        assert summary['total_shots'] == expected
+        assert summary['avg_shots_per_rally'] == (expected / 2 if expected else None)
+        assert summary['metric_quality']['shots']['manual_confirmed_gap_shots'] == 3

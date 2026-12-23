@@ -16,6 +16,16 @@ import os
 from pathlib import Path
 
 
+def resolve_video_path(stored_path: str | None, video_id: str, filename: str) -> Path:
+    """Resolve imported Windows paths against this host's managed video store."""
+    candidate = Path(stored_path or "")
+    if candidate.is_file():
+        return candidate
+    from .config import VIDEO_DIR
+    managed = VIDEO_DIR / video_id / Path(filename).name
+    return managed if managed.is_file() else candidate
+
+
 def repo_root() -> Path:
     override = os.getenv("REPO_ROOT")
     if override:

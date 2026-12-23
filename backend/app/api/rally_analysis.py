@@ -610,6 +610,13 @@ def start_gemini_score_analysis(video_id: str, request: Request, body: GeminiSco
         except gemini_video.GeminiVideoError as exc:
             raise HTTPException(503, str(exc)) from exc
 
+        vrow = dict(video)
+        video_path = Path(vrow.get("path") or "")
+        if not video_path.is_file() and STORAGE_BACKEND == "s3" and vrow.get("s3_key"):
+            video_path = storage_s3.download_to_scratch(vrow["s3_key"], video_id)
+        if not video_path.is_file():
+            raise HTTPException(409, "Video gốc chưa sẵn sàng trên worker.")
+
         now = db.now()
         since = now - 86400
         con.execute("BEGIN IMMEDIATE")
@@ -624,7 +631,6 @@ def start_gemini_score_analysis(video_id: str, request: Request, body: GeminiSco
             raise HTTPException(429, "Đã đạt giới hạn Gemini 24 giờ của tài khoản.")
         if per_project >= GEMINI_VIDEO_DAILY_CALLS_PER_PROJECT:
             raise HTTPException(429, "Đã đạt giới hạn Gemini 24 giờ của máy chủ.")
-        vrow = dict(video)
         fps = float(vrow.get("fps") or 30.0)
         duration = float(vrow.get("frame_count") or 0) / fps
         if body.scope == "full" and not vrow.get("frame_count"):
@@ -654,15 +660,6 @@ def start_gemini_score_analysis(video_id: str, request: Request, body: GeminiSco
             (video_id, body.scope, GEMINI_VIDEO_MODEL, gemini_video.PROMPT_VERSION,
              request.state.user["id"], now),
         )
-
-    video_path = Path(vrow.get("path") or "")
-    if not video_path.is_file() and STORAGE_BACKEND == "s3" and vrow.get("s3_key"):
-        video_path = storage_s3.download_to_scratch(vrow["s3_key"], video_id)
-    if not video_path.is_file():
-        with db.connect() as con:
-            con.execute("UPDATE gemini_score_analyses SET status='error',error_code='video_unavailable',updated_at=? WHERE video_id=? AND scope=?",
-                        (db.now(), video_id, body.scope))
-        raise HTTPException(409, "Video gốc chưa sẵn sàng trên worker.")
 
     def run_review(handle):
         try:

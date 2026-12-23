@@ -38,6 +38,8 @@ def _resource_video_id(path: str, query: dict[str, str], body: dict) -> str | No
     if path == "/api/calibration":
         return query.get("video_id") or body.get("video_id")
     parts = path.strip("/").split("/")
+    if len(parts) == 4 and parts[1:3] == ["rally-analysis", "coaching-marks"]:
+        parts.pop(1)
     if len(parts) >= 3 and parts[0] == "api":
         resource, resource_id = parts[1], parts[2]
         for route_name, table, _ in _CHILD_RESOURCES:

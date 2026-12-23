@@ -1,5 +1,49 @@
 # Changelog PickleIQ
 
+## X.91 · Mở thẳng trang tải video lên CVAT
+
+2026-12-23 · [Hồ sơ](../tasks/X.91.md) · Đưa đường dẫn tạo task vào đầu [tài liệu](../README.md). Helper IDE trả 0, `curl` trả 200 cho trang và health, `git diff --check` đạt.
+
+## X.90 · Gắn nhãn bóng bằng CVAT Community
+
+2026-12-23 · [Hồ sơ](../tasks/X.90.md) · Dự án trống có sáu nhãn và [hướng dẫn](../TRAINING_CVAT.md). Bộ xuất nhận XML hoặc ZIP theo task, dùng mốc bóng thủ công để tạo tập TrackNet. Playwright và API kiểm tra tải, xem và xuất video thử. Pytest đạt 21 test, `train_linux.sh smoke` chạy trên RTX 3090. Xử lý [BUG-0116](BUGS.md#bug-0116) khi ghi JPEG thất bại và khôi phục backend [BUG-0117](BUGS.md#bug-0117). Kiểm tra HTTP cả hai dịch vụ và `git diff --check` đạt.
+
+## X.88 · Đánh giá công cụ gắn nhãn video
+
+2026-12-23 · [Hồ sơ](../tasks/X.88.md) · Đối chiếu PickleIQ với tài liệu CVAT và Label Studio. Kiểm tra 6 trường hợp vẽ bằng Node.js, ghi [BUG-0115](BUGS.md#bug-0115) cho X.89. `git diff --check` đạt. Không thay đổi ứng dụng.
+
+## X.87 · Mở trang gắn nhãn qua phiên IDE
+
+2026-12-23 · [Hồ sơ](../tasks/X.87.md) · Gọi helper của IDE mở `/testing`, ghi nhận sáu kết nối mới tới cổng 5173. `curl` trả 200 cho giao diện và health qua proxy. `git diff --check` đạt.
+
+## X.86 · Chạy server phân tích và gắn nhãn
+
+2026-12-23 · [Hồ sơ](../tasks/X.86.md) · Backend CUDA và Vite hoạt động cục bộ. Playwright xác nhận đăng nhập ADMIN và chọn tệp trên `/testing`. Trên DB tạm, clip giả qua Pass 1 và Pass 2 có 120 frame overlay, lưu và đọc lại được nhãn pha và bóng. `curl` kiểm tra health qua proxy, `bash -n` và `git diff --check` đạt.
+
+## X.85 · Đọc lại tài liệu huấn luyện
+
+2026-12-23 · [Hồ sơ](../tasks/X.85.md) · Đối chiếu ba hướng dẫn với mã và môi trường. `bash backend/scripts/train_linux.sh check` đạt trên RTX 3090 với đầu vào giả, `list` trả 0 video ở DB mặc định. Liên kết nội bộ, `bash -n` và `git diff --check` đạt. Giữ nguyên mã, hướng dẫn và dữ liệu.
+
+## X.84 · Quy trình huấn luyện trong tài liệu
+
+2026-12-23 · [Hồ sơ](../tasks/X.84.md) · Thêm [mục lục](../README.md), nối kế hoạch 30 video với [quy trình Linux NVIDIA](../TRAINING_LINUX.md), bổ sung cây thư mục đầu ra, cách đọc kết quả và xử lý lỗi. Kiểm tra liên kết, `bash -n` cho 9 khối lệnh, đối chiếu 8 lệnh với `--help` và `git diff --check` đều đạt.
+
+## X.83 · Setup TrackNet trên Linux NVIDIA
+
+2026-12-23 · [Hồ sơ](../tasks/X.83.md) · [Hướng dẫn](../TRAINING_LINUX.md) và CLI Bash cho setup, kiểm tra GPU, liệt kê nhãn, xuất dữ liệu, train và đánh giá. Sửa [BUG-0114](BUGS.md#bug-0114) về log thiết bị. Thử trên RTX 3090 với video giả, 6 JSON, 10 ca từ chối, 25/25 pytest, `bash -n` và `git diff --check` đạt.
+
+## X.82 · Lộ trình phân tích trận đấu với hơn 30 video
+
+2026-12-23 · [Hồ sơ](../tasks/X.82.md) · [Lộ trình](../TRAINING_ROADMAP_30.md) cho video gốc quay liên tục từ camera cố định, đợt thử 5 trận và điều kiện đánh giá toàn trận. Giao riêng bảng Excel quản lý tiến độ. Python kiểm tra 5 trang và 13 ca công thức với dữ liệu giả đạt. `git diff --check` đạt.
+
+## X.81 · Khảo sát điều kiện huấn luyện PickleIQ
+
+2026-12-23 · [Hồ sơ](../tasks/X.81.md) · [Hướng dẫn](../TRAINING_PLAN.md) ghi hiện trạng dữ liệu, các bước fine-tune TrackNetV2 và cách đánh giá trên trận độc lập. `python -m pytest` đạt 25/25 ca liên quan. Xuất dữ liệu, cập nhật trọng số một bước, nạp lại và chạy `eval_ball_filter.py` thành công trên video giả bằng CPU. `git diff --check` đạt.
+
+## X.80 · Sửa tám lỗi backend
+
+2026-12-23 · [Hồ sơ](../tasks/X.80.md) · BUG-0106 đến BUG-0113. Sửa tính điểm, thống kê, quyền, phiên, quota, upload và cấu hình TrackNet. `python -m pytest -q app/tests app/rallyanalysis/tests` đạt 482 ca, còn 4 lỗi có sẵn.
+
 ## X.77 · Tách frontend thành repository Git riêng
 
 2026-12-17 · [Hồ sơ X.77](../tasks/X.77.md). Tách lịch sử `frontend/` sang [doadoantotngh2](https://github.com/totuan1225/doadoantotngh2). PickleIQ dùng submodule tại cùng đường dẫn. Thay đổi giao diện Studio đã được đẩy riêng lên `main` tại `474b3ff`.

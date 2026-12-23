@@ -77,7 +77,12 @@ def _export_video(video_id: str, out_dir: Path) -> list[dict]:
     labels = _labeled_frames(video_id)
     if not labels:
         return []
-    path = _video_path(video_id)
+    return export_labeled_video(video_id, _video_path(video_id), labels, out_dir)
+
+
+def export_labeled_video(video_id: str, path: Path, labels: dict[int, tuple[float, float]],
+                         out_dir: Path) -> list[dict]:
+    """Build triplets for one local video with non-empty, original-pixel labels."""
     meta = probe(str(path))
 
     # Triplet = [f-2, f-1, f] clamped at 0 (oldest-first, matches infer_triplet;
@@ -95,7 +100,9 @@ def _export_video(video_id: str, out_dir: Path) -> list[dict]:
         if idx not in need_set:
             continue
         resized = cv2.resize(frame, (INPUT_W, INPUT_H))  # same call as ball_tracknet.infer_triplet
-        cv2.imwrite(str(frame_dir / f"{idx:06d}.jpg"), resized)
+        image_path = frame_dir / f"{idx:06d}.jpg"
+        if not cv2.imwrite(str(image_path), resized):
+            raise OSError(f"Failed to write {image_path}")
         found.add(idx)
     missing = need_set - found
     if missing:

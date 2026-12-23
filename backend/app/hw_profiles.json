@@ -4,7 +4,7 @@
     "device": "cuda",
     "precision": "fp16",
     "openvino": false,
-    "tracknet": true,
+    "tracknet": false,
     "pass2_ball": true
   },
   "arc140v": {
@@ -12,7 +12,7 @@
     "device": "xpu",
     "precision": "fp16",
     "openvino": true,
-    "tracknet": true,
+    "tracknet": false,
     "pass2_ball": false
   }
 }

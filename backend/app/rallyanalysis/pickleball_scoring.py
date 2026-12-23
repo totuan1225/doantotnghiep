@@ -238,7 +238,7 @@ def reconcile_doubles(rows, evidence, settings, coverage, barriers):
     covered = not barriers and coverage.get('status') in ('reviewed', 'no_unassigned_activity_detected')
     reason = None if initial else 'starting_server'
     layers = []
-    for row in rows:
+    for i, row in enumerate(rows):
         if reason:
             break
         if gap is not None and gap <= row['end_frame'] and not (

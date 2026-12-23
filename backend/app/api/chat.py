@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import db, llm_client, pipeline
@@ -201,7 +201,7 @@ def _tool_add_note(video_id: str, text: str, scope: str) -> str:
     return db.dumps({"saved_note_id": nid})
 
 
-def _dispatch(video_id: str, name: str, inp: dict) -> str:
+def _dispatch(video_id: str, name: str, inp: dict, *, is_admin: bool = False) -> str:
     try:
         if name == "get_feature_trace":
             return _tool_get_feature_trace(video_id, inp["start_frame"], inp["end_frame"])
@@ -210,6 +210,8 @@ def _dispatch(video_id: str, name: str, inp: dict) -> str:
         if name == "compare_to_human":
             return _tool_compare(video_id)
         if name == "apply_params":
+            if not is_admin:
+                return "Administrator role required"
             return _tool_apply_params(inp["updates"], inp.get("reason", ""))
         if name == "reprocess":
             return _tool_reprocess(video_id, inp["which"])
@@ -299,7 +301,12 @@ say what you changed and why. Keep it concrete."""
 
 
 @router.post("/chat")
-def chat(req: ChatRequest):
+def chat(req: ChatRequest, request: Request):
+    is_admin = request.state.user["role"] == "ADMIN"
+    tools = [tool for tool in TOOLS if is_admin or tool["name"] != "apply_params"]
+    mutations = {"reprocess", "add_note"}
+    if is_admin:
+        mutations.add("apply_params")
     cfg = llm_client.get_effective_llm_config(
         openai_key_override=OPENAI_API_KEY,
         anthropic_key_override=ANTHROPIC_API_KEY,
@@ -322,15 +329,15 @@ def chat(req: ChatRequest):
 
         def _oai_dispatch(name: str, args: dict):
             nonlocal state_changed
-            if name in ("apply_params", "reprocess", "add_note"):
+            if name in mutations:
                 state_changed = True
-            return _dispatch(req.video_id, name, args)
+            return _dispatch(req.video_id, name, args, is_admin=is_admin)
 
         try:
             reply, actions = llm_client.chat_completions_with_tools(
                 system=system,
                 history=messages,
-                tools=TOOLS,
+                tools=tools,
                 dispatch_fn=_oai_dispatch,
                 model=cfg["model"],
                 api_key=cfg["openai_api_key"],
@@ -356,7 +363,7 @@ def chat(req: ChatRequest):
                 max_tokens=8000,
                 thinking={"type": "adaptive"},
                 system=system,
-                tools=TOOLS,
+                tools=tools,
                 messages=messages,
             )
             if resp.stop_reason != "tool_use":
@@ -365,8 +372,8 @@ def chat(req: ChatRequest):
             results = []
             for block in resp.content:
                 if block.type == "tool_use":
-                    out = _dispatch(req.video_id, block.name, block.input)
-                    if block.name in ("apply_params", "reprocess", "add_note"):
+                    out = _dispatch(req.video_id, block.name, block.input, is_admin=is_admin)
+                    if block.name in mutations:
                         state_changed = True
                     actions.append({"tool": block.name, "input": block.input})
                     results.append({"type": "tool_result", "tool_use_id": block.id,

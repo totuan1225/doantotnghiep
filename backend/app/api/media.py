@@ -47,7 +47,7 @@ def _write_upload_and_probe(src_file, dest: Path, safe_name: str):
 
 
 @router.post("/videos")
-async def upload_video(file: UploadFile, request: Request, match_type: str = Form("auto"),
+def upload_video(file: UploadFile, request: Request, match_type: str = Form("auto"),
                        confirm_players: bool = Form(False), automatic_players: bool = Form(False)):
     # Capacity per side is 1 for singles (1 player per side), 2 for doubles.
     # When 'auto', Pass 1 will auto-detect match type from on-court player counts.
@@ -473,7 +473,7 @@ def _parse_byte_range(range_header: str, size: int) -> tuple[int, int] | None:
 @router.head("/videos/{video_id}/stream")
 async def stream_video(video_id: str, request: Request):
     with db.connect() as con:
-        row = con.execute("SELECT path, s3_key FROM videos WHERE id=?", (video_id,)).fetchone()
+        row = con.execute("SELECT path, s3_key, filename FROM videos WHERE id=?", (video_id,)).fetchone()
     if row is None:
         raise HTTPException(404, "video not found")
 
@@ -488,7 +488,8 @@ async def stream_video(video_id: str, request: Request):
         url = storage_s3.generate_presigned_url(row["s3_key"])
         return RedirectResponse(url, status_code=302)
 
-    path = Path(row["path"])
+    from ..paths import resolve_video_path
+    path = resolve_video_path(row["path"], video_id, row["filename"])
     if not path.exists():
         raise HTTPException(404, "video file missing on disk")
     size = path.stat().st_size

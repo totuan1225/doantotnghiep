@@ -77,3 +77,14 @@ def test_clip_score_separates_reviewed_wins_from_consecutive_points():
     assert summary['pickleball_score']['team_b'] == 1
     apply_clip_score(summary, None, reviews)
     assert summary['pickleball_score']['team_a'] is None
+
+
+def test_confirmed_play_gap_checks_next_rally_and_stops_at_last():
+    from app.rallyanalysis.pickleball_scoring import reconcile_doubles
+
+    rows = [dict(rally_id=i, start_frame=i*10, end_frame=i*10+9) for i in range(2)]
+    result = reconcile_doubles(rows, {str(i): dict(winner='team_a') for i in range(2)},
+        dict(starting_server='team_a', server_number=1, start_score_a=0, start_score_b=0),
+        {}, [dict(frame=5, source='confirmed_play')])
+    assert result['through_rally'] == 1
+    assert result['stop_reason'] == 'coverage'

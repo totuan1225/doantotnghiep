@@ -1,5 +1,9 @@
 # Quyết định kỹ thuật
 
+## DEC-0035 — Dùng CVAT độc lập cho nhãn bóng TrackNet
+
+2026-12-23 · [X.90](../tasks/X.90.md). Người dùng chọn tự tải video lên CVAT. Chạy [CVAT Community v2.87.0](https://github.com/cvat-ai/cvat/releases/tag/v2.87.0) trên loopback với tài khoản và dữ liệu riêng để giữ nguyên PickleIQ. Docker daemon không khả dụng trên máy này nên dùng các thành phần từ bản phát hành, quản lý bằng Supervisor. Xuất nhãn theo từng task, đối chiếu với video gốc và dùng lại cách tạo bộ ba frame của TrackNet. Chỉ dùng mốc bóng đặt thủ công, thấy rõ, sau khi người gắn nhãn rà soát. Các thẻ sự kiện được giữ tại CVAT.
+
 ## DEC-0034 — Giữ cú đánh mất dấu ngắn để rà
 
 2026-12-18 · [X.76](../tasks/X.76.md). Năm ứng viên bị loại khi chặn ngoại suy quá 0,2 giây lại có chuyển động đánh trên ảnh. V2 trả lý do cần rà, chỉ cho phép tách volley nhanh khi hai cú đổi hướng có mẫu bóng chung giữa hai người ở hai nửa sân. Phiên bản detector cũng định danh snapshot review. Nhãn cũ được giữ riêng, không tự xác nhận trên kết quả mới.

@@ -384,6 +384,8 @@ CV-Training-Tool/
 
 All routes are under `/api`. Health check: `GET /api/health`.
 
+Logout (POST `/api/auth/logout`) invalidates all current sessions for the account. Only ADMIN users can change shared model parameters through the chat tool `apply_params`.
+
 | Router | Responsibility |
 |---|---|
 | `media` | Upload, list, stream, reprocess, cancel jobs |

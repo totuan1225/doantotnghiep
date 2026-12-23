@@ -502,6 +502,22 @@ def compute_match_summary(
     }
 
 
+def _add_gap_shots(summary, confirmed_gap_shots, unreviewed_candidates):
+    if not confirmed_gap_shots:
+        return
+    shot_quality = summary['metric_quality']['shots']
+    shot_quality['manual_confirmed_gap_shots'] = confirmed_gap_shots
+    if summary.get('total_shots') is not None:
+        summary['total_shots'] += confirmed_gap_shots
+        total_rallies = int(summary.get('total_rallies') or 0)
+        summary['avg_shots_per_rally'] = round(summary['total_shots'] / total_rallies, 1) if total_rallies else None
+        shot_quality['scope'] = 'selected_rally_spans_plus_human_reviewed_gap_shots'
+        shot_quality['reason'] = 'human_confirmed_gap_shots_added'
+        shot_quality['unassigned_activity_regions'] = len(unreviewed_candidates)
+        shot_quality['unassigned_contact_candidates'] = sum(
+            c.get('contact_candidate_count', 0) for c in unreviewed_candidates)
+
+
 def get_match_summary(
     video_id: str,
     rally_source: str | None = None,
@@ -534,6 +550,8 @@ def get_match_summary(
     from .metric_evidence import canonical_context, calibration_quality, compute_evidence_summary
     from ..refine.io_loaders import load_homography
     video = dict(vrow) if vrow else dict(id=video_id, fps=fps, frame_count=frame_count, match_type=match_type)
+    from ..paths import resolve_video_path
+    video['path'] = str(resolve_video_path(video.get('path'), video_id, video.get('filename', '')))
     entries = sorted({e['f']:e for sub in overlays_by_rally.values() for e in sub}.values(), key=lambda e:e['f'])
     cutoffs, terminals = canonical_context(video_id, rallies, entries, fps, reader=reader)
     try:
@@ -617,17 +635,7 @@ def get_match_summary(
         c.get('manual_review', {}).get('classification') == 'play' for c in candidate_list)
     coverage['excluded_non_play_region_count'] = sum(
         c.get('manual_review', {}).get('classification') == 'non_play' for c in candidate_list)
-    if confirmed_gap_shots:
-        summary['total_shots'] = int(summary.get('total_shots') or 0) + confirmed_gap_shots
-        total_rallies = int(summary.get('total_rallies') or 0)
-        summary['avg_shots_per_rally'] = round(summary['total_shots'] / total_rallies, 1) if total_rallies else None
-        shot_quality = summary['metric_quality']['shots']
-        shot_quality['scope'] = 'selected_rally_spans_plus_human_reviewed_gap_shots'
-        shot_quality['reason'] = 'human_confirmed_gap_shots_added'
-        shot_quality['manual_confirmed_gap_shots'] = confirmed_gap_shots
-        shot_quality['unassigned_activity_regions'] = len(unreviewed_candidates)
-        shot_quality['unassigned_contact_candidates'] = sum(
-            c.get('contact_candidate_count', 0) for c in unreviewed_candidates)
+    _add_gap_shots(summary, confirmed_gap_shots, unreviewed_candidates)
     if reviewed_count:
         summary['metric_quality']['shots']['reviewed_activity_regions'] = reviewed_count
     summary['rally_coverage'] = coverage

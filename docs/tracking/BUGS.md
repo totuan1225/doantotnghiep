@@ -1,5 +1,47 @@
 # Sổ bug PickleIQ
 
+## BUG-0117
+
+Backend phân tích không phản hồi khi kiểm tra hai dịch vụ
+
+- 2026-12-23 · OPEN · Mức cao · [X.90](../tasks/X.90.md). `curl` cổng 8420 không kết nối được, `/api/health` qua Vite trả 500. Phiên tmux X.86 đã dừng. Mong đợi cả hai trả 200 cùng lúc với CVAT. Kế hoạch xác nhận không có ghi dở, giữ bản sao SQLite, chạy lại cấu hình GPU đã có và kiểm tra cả hai địa chỉ.
+- 2026-12-23 · IN_PROGRESS · Không thấy tiến trình Uvicorn của PickleIQ hoặc phiên tmux. Chưa rõ tác nhân dừng. SQLite quick_check đạt và không còn job đang chạy hay chờ.
+- 2026-12-23 · VERIFIED · Sao lưu SQLite bằng backup API rồi chạy lại `scripts/serve-gpu.sh` trong tmux `pickleiq-gpu`. HTTP 200 trực tiếp và qua Vite. So sánh SQLite bằng EXCEPT không có bản ghi cũ bị mất hoặc đổi trong sáu bảng đã kiểm tra.
+- 2026-12-23 · CLOSED · Sau khi rà soát và chạy lại kiểm tra, cả hai cổng vẫn phản hồi 200 trong lúc CVAT hoạt động. Giữ log khởi động cục bộ để hỗ trợ chẩn đoán nếu tái diễn.
+
+## BUG-0116
+
+Bộ xuất TrackNet vẫn ghi nhận mẫu khi ghi JPEG thất bại
+
+- 2026-12-23 · OPEN · Mức vừa · [X.90](../tasks/X.90.md). Dùng MP4 thử và một mốc ở frame 5, giả lập `cv2.imwrite` trả `False` trong `export_tracknet_dataset.py`. Bộ xuất trả một mẫu dù không tạo được ảnh nào. Mong đợi dừng trước khi tạo manifest tham chiếu ảnh thiếu. Kế hoạch kiểm tra kết quả ghi tại hàm dùng chung và thêm test hồi quy.
+- 2026-12-23 · IN_PROGRESS · Đã tái hiện 1 mẫu, 0 JPEG. Vòng xuất thêm frame vào tập đã ghi mà không xem giá trị trả về.
+- 2026-12-23 · VERIFIED · Kiểm tra giá trị trả về của `cv2.imwrite`, dừng với OSError và không công bố tập CVAT dở. Test mô phỏng lỗi, luồng cũ và smoke GPU với hai video thử đều đạt.
+- 2026-12-23 · CLOSED · Rà soát diff và đối chiếu kết quả xuất clip hợp lệ trước và sau sửa, 18 ảnh và manifest giống nhau.
+
+## BUG-0115
+
+Điểm bóng và dấu ngắm khi gắn nhãn không hiện trên video trong Setup
+
+- 2026-12-23 · OPEN · Mức vừa · Phát hiện khi [đánh giá X.88](../tasks/X.88.md), theo dõi sửa ở [X.89](TASK_STATUS.md). Trong `/testing`, mở clip, giữ tab Setup, bật Mark ground truth, nhấp tâm bóng rồi nhấn N. `Workspace.jsx` truyền nguồn overlay rỗng và `VideoPlayer.jsx` thoát trước khi vẽ dấu ngắm và điểm đã lưu. Dữ liệu vẫn có thể lưu nhưng người dùng không thấy điểm trên hình. Mong đợi hiển thị cả hai khi gắn nhãn dù không có overlay. Kế hoạch tách phần vẽ nhãn tay khỏi nhánh vẽ kết quả phân tích, kiểm tra các tab với và không có dữ liệu Pass 1/2.
+
+## BUG-0114
+
+Log fine-tune báo CPU dù model đang chạy trên GPU
+
+- 2026-12-23 · OPEN · Mức thấp · [X.83](../tasks/X.83.md). Chạy `finetune_tracknet.py` trên CUDA với một mẫu train và một mẫu validation. Script in thiết bị yêu cầu rồi luôn báo CPU-bound. Mong đợi thiết bị thực sau khi chuyển model, cảnh báo CPU chỉ khi chạy CPU. Kế hoạch sửa log ở CLI, chạy lại cả CUDA và CPU.
+- 2026-12-23 · IN_PROGRESS · Tái hiện log `device: cuda` và `CPU-bound` cùng lượt trên RTX 3090. Thông báo in vô điều kiện trước vòng lặp.
+- 2026-12-23 · VERIFIED · In thiết bị sau khi chuyển model, chỉ cảnh báo nếu CPU. Thử lại 1 epoch trên cả hai thiết bị, chỉ CPU có cảnh báo. Cả hai tệp có tham số thay đổi và hữu hạn.
+- 2026-12-23 · CLOSED · Rà soát diff, đối chiếu log CPU và CUDA, 25 test liên quan đạt.
+
+- BUG-0106 · 2026-12-23 · CLOSED · [X.80](../tasks/X.80.md) · Gap confirmed_play làm lỗi biến i. Dùng enumerate và kiểm tra hàng cuối.
+- BUG-0107 · 2026-12-23 · CLOSED · [X.80](../tasks/X.80.md) · DELETE mark của chủ video trả 403. Tra video theo đường dẫn lồng.
+- BUG-0108 · 2026-12-23 · CLOSED · [X.80](../tasks/X.80.md) · Video thiếu vẫn trừ quota. Kiểm tra file trước khi ghi.
+- BUG-0109 · 2026-12-23 · CLOSED · [X.80](../tasks/X.80.md) · Tổng chưa biết bị thay bằng số cú gap. Giữ None và ghi nhận riêng.
+- BUG-0110 · 2026-12-23 · CLOSED · [X.80](../tasks/X.80.md) · Chat có thể đổi tham số chung. Giới hạn công cụ và thực thi cho ADMIN.
+- BUG-0111 · 2026-12-23 · CLOSED · [X.80](../tasks/X.80.md) · Hai profile bật TrackNet ngoài ý muốn. Tắt mặc định và kiểm tra override.
+- BUG-0112 · 2026-12-23 · CLOSED · [X.80](../tasks/X.80.md) · Upload chặn event loop. Chạy handler đồng bộ trong thread pool.
+- BUG-0113 · 2026-12-23 · CLOSED · [X.80](../tasks/X.80.md) · Bearer còn hiệu lực sau logout. Tăng phiên bản xác thực và thử token cũ.
+
 ## BUG-0099 — Shot candidates ngoài selected rally spans không được rà cùng toàn video
 
 - Reported 2026-12-16, severity high, `IN_PROGRESS`, [X.76](../tasks/X.76.md). Public summary chỉ đếm contact estimates bên trong rally spans. Pass 1 tìm hoạt động ngoài spans cho score coverage, nhưng các vùng đó không được kiểm contact candidates; Pass2 source reader còn dừng tại end frame của rally cuối.

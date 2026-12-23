@@ -163,7 +163,6 @@ def main() -> None:
     print(f"initializing from {pretrained}")
 
     device = torch_device()
-    print(f"device: {device}")
     model = _build_model()
     model.load_state_dict(load_state(Path(pretrained)))
     try:
@@ -172,6 +171,7 @@ def main() -> None:
         print(f"model.to({device!r}) failed, falling back to CPU")
         device = "cpu"
         model.to("cpu")
+    print(f"device: {next(model.parameters()).device}")
 
     if args.freeze_encoder:
         for name, p in model.named_parameters():
@@ -217,8 +217,8 @@ def main() -> None:
 
     print(f"\nfine-tuning: {args.epochs} epoch(s), lr={args.lr}, batch_size={args.batch_size}, "
           f"sigma={args.sigma}px, pos_weight={args.pos_weight}")
-    print("(CPU-bound — this will be slow; watch the per-epoch wall time below and Ctrl-C if "
-          "it's clearly going to run too long, nothing is lost until the final save)\n")
+    if device == "cpu":
+        print("Training on CPU may be slow. Check the time per epoch below.")
     for epoch in range(args.epochs):
         t0 = time.time()
         train_loss = _run_epoch(train_ds, train=True)

@@ -168,3 +168,81 @@ def test_api_middleware_hides_another_users_video(auth_db):
     assert other.status_code == 404
     assert admin_only.status_code == 403
     assert cookie_write.status_code == 401
+
+
+def test_logout_revokes_token_and_allows_new_login(auth_db):
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    credentials = dict(email="logout@example.com", password="long-password-1")
+    created = register(RegisterPayload(name="Player", **credentials), Response())
+    headers = {"Authorization": "Bearer " + created["access_token"]}
+    assert client.post("/api/auth/logout", headers=headers).status_code == 200
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+    new = login(LoginPayload(**credentials), Response())
+    assert client.get("/api/auth/me", headers={"Authorization": "Bearer " + new["access_token"]}).status_code == 200
+
+
+def test_mark_owner_and_unavailable_gemini_video(auth_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.api import rally_analysis as api
+
+    client = TestClient(app)
+    for key in ("GEMINI_VIDEO_ENABLED", "GEMINI_API_KEY", "RUN_PROCESSING"):
+        monkeypatch.setattr(api, key, True)
+    monkeypatch.setattr(api.gemini_video, "require_sdk", lambda: None)
+    with db.connect() as con:
+        con.execute("INSERT INTO videos(id,filename,path,uploaded_at,user_id) VALUES('v','v.mp4','',0,'owner')")
+        con.execute("INSERT INTO coaching_marks(id,video_id,player_id,focus,start_frame,end_frame,verdict,source,created_at)"
+                    " VALUES('m','v',1,'form',0,10,'good','freeform',0)")
+    for uid, role, status in [('other', 'COACH', 404), ('owner', 'LEARNER', 200)]:
+        with db.connect() as con:
+            con.execute("INSERT INTO users(id,name,email,password_hash,role,status,created_at)"
+                        " VALUES(?,?,?,'hash',?,'active',0)", (uid, uid, uid+'@example.com', role))
+        token = security.create_access_token(dict(id=uid, role=role))
+        client.headers["Authorization"] = f"Bearer {token}"
+        assert client.delete("/api/rally-analysis/coaching-marks/m").status_code == status
+    with pytest.raises(HTTPException) as exc:
+        api.start_gemini_score_analysis("v", Request({"type": "http"}), api.GeminiScoreAnalysisIn())
+    assert exc.value.status_code == 409
+    with db.connect() as con:
+        assert con.execute("SELECT count(*) FROM coaching_marks").fetchone()[0] == 0
+        assert con.execute("SELECT count(*) FROM gemini_video_usage").fetchone()[0] == 0
+        assert con.execute("SELECT count(*) FROM gemini_score_analyses").fetchone()[0] == 0
+
+
+def test_apply_params_requires_admin(monkeypatch):
+    from app.api import chat
+
+    monkeypatch.setattr(chat, "_tool_apply_params", lambda updates, reason: "applied")
+    args = ("v", "apply_params", {"updates": {}, "is_admin": True})
+    assert chat._dispatch(*args) == "Administrator role required"
+    assert chat._dispatch(*args, is_admin=True) == "applied"
+
+
+def test_upload_probe_runs_outside_event_loop(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api import media
+
+    app = FastAPI()
+    app.include_router(media.router)
+
+    @app.middleware("http")
+    async def owner(request, call_next):
+        request.state.user = {"id": "owner"}
+        return await call_next(request)
+
+    def probe(stream, dest, filename):
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        raise ValueError("invalid test clip")
+
+    monkeypatch.setattr(media, "VIDEO_DIR", tmp_path)
+    monkeypatch.setattr(media, "STORAGE_BACKEND", "local")
+    monkeypatch.setattr(media, "_write_upload_and_probe", probe)
+    response = TestClient(app).post("/videos", files={"file": ("clip.mp4", b"test")})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "invalid test clip"

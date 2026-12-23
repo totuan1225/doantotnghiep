@@ -7,6 +7,18 @@
 
 | MĂ£ | Task | Tráº¡ng thĂ¡i | NgĂ y cáº­p nháº­t | Báº±ng chá»©ng hoáº·c vÆ°á»›ng máº¯c |
 | --- | --- | --- | --- | --- |
+| X.91 | Mở thẳng trang tải video lên CVAT | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.91.md) |
+| X.90 | Thiết lập CVAT Community cho PickleIQ | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.90.md) |
+| X.89 | Hiển thị điểm gắn nhãn trong Setup | `TODO` | 2026-12-23 | [BUG-0115](BUGS.md#bug-0115) · [Phát hiện khi đánh giá](../tasks/X.88.md) |
+| X.88 | Đánh giá cách gắn nhãn cho video pickleball | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.88.md) |
+| X.87 | Truy cập trang gắn nhãn qua IDE từ xa | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.87.md) |
+| X.86 | Chạy server phân tích và gắn nhãn trên GPU | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.86.md) |
+| X.85 | Đọc lại tài liệu huấn luyện | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.85.md) |
+| X.84 | Quy trình train trong tài liệu | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.84.md) · [Hướng dẫn](../TRAINING_LINUX.md) · Liên kết và 9 khối lệnh đạt |
+| X.83 | Thiết lập huấn luyện Linux NVIDIA | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.83.md) · [Hướng dẫn](../TRAINING_LINUX.md) · GPU và 25 test đạt, BUG-0114 đóng |
+| X.82 | Lộ trình phân tích trận đấu với hơn 30 video | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.82.md) · [Lộ trình](../TRAINING_ROADMAP_30.md) · 13 ca công thức đạt |
+| X.81 | Khảo sát điều kiện huấn luyện PickleIQ | `DONE` | 2026-12-23 | [Hồ sơ](../tasks/X.81.md) · [Hướng dẫn](../TRAINING_PLAN.md) · 25 test đạt, thử TrackNet trên dữ liệu giả |
+| X.80 | Tám lỗi backend | DONE | 2026-12-23 | [Hồ sơ](../tasks/X.80.md) |
 | X.78 | TĂ­ch há»£p tĂ­nh tá»· sá»‘ tá»± Ä‘á»™ng tá»« video | `BLOCKED` | 2026-12-22 | [Há»“ sÆ¡ X.78](../tasks/X.78.md) Â· ÄĂ£ Ä‘á»‘i chiáº¿u pha 1 vĂ  3. Chá» káº¿t quáº£ lÆ°á»£t á»Ÿ 01:43.50 vĂ  Ä‘á»‘i chá»©ng tá»· sá»‘ toĂ n clip |
 | X.77 | TĂ¡ch frontend thĂ nh Git repository riĂªng | `DONE` | 2026-12-17 | [Há»“ sÆ¡ X.77](../tasks/X.77.md) Â· Submodule trá» tá»›i `474b3ff` trĂªn `doadoantotngh2/main` |
 | X.76 | RĂ  cĂº Ä‘Ă¡nh trĂªn toĂ n timeline cho má»i video | `IN_PROGRESS` | 2026-12-21 | [Há»“ sÆ¡ X.76](../tasks/X.76.md) Â· V3, 23 pha vĂ  114 cĂº Æ°á»›c tĂ­nh Ä‘Ă£ Ä‘á»“ng bá»™ qua API vĂ  adapter. CĂ²n Ä‘á»‘i chiáº¿u nhiá»u video |

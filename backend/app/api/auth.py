@@ -89,7 +89,10 @@ def me(user: dict = Depends(current_user)):
 
 
 @router.post("/auth/logout")
-def logout(response: Response):
+def logout(response: Response, user: dict = Depends(current_user)):
+    with db.connect() as con:
+        con.execute("UPDATE users SET auth_version=auth_version+1 WHERE id=? AND auth_version=?",
+                    (user["id"], user["auth_version"]))
     response.delete_cookie(COOKIE_NAME, path="/api", httponly=True,
                            secure=AUTH_COOKIE_SECURE, samesite="lax")
     return {"ok": True}
