@@ -841,3 +841,31 @@ A spectator outside the right sideline is detected as a player and shares P2 wit
 - Reported 2026-11-27 from original1.1.mp4, frame 5653. Severity: medium. Status: IN_PROGRESS.
 - Task: X.27. Evidence: saved overlay has two P2 detections; the outside box projects to court x=6.84m while the old acceptance margin extended to court width +1.0m. The duplicate occurs because appearance matching can reuse a slot already assigned by the track-ID anchor in the same frame.
 - Fix in progress: reduce sideline tolerance to 0.45m and exclude already-claimed identity slots from same-frame appearance matching. Applied the court filter to the saved overlay for this video (312 outside boxes removed); frame 5653 now has one P1 and one P2. Verify browser playback after reload.
+
+## BUG-0103
+
+2026-12-21 · Trung bình · OPEN · [X.76](../tasks/X.76.md), ngoài phạm vi đếm cú. test_metric_evidence.py:158 mong đợi ẩn quãng đường khi chỉ có 31/61 frame nhưng metric_evidence trả 0,5 m mỗi người. Đã tái hiện cả với metric_evidence từ HEAD. Cần đối chiếu hợp đồng quãng đường một phần với kiểm tra độ phủ trong X.73.
+
+## BUG-0102
+
+2026-12-21 · Cao · IN_PROGRESS · [X.76](../tasks/X.76.md). Pha đầu 4/9 cú, pha chuẩn bị vẫn xuất hiện. Số đối chiếu chỉ có trong CSV. Áp dụng meta review theo khoảng, kiểm tra bóng đến khi mất dấu bóng đi, đồng bộ tổng và timeline.
+
+## BUG-0101
+
+2026-12-18 · Cao · IN_PROGRESS · [X.76](../tasks/X.76.md). Trong stroke_evidence v1, hai cú đối diện cách nhau dưới 0,4 s luôn mất một cú. Fit chỉ có bóng đi vẫn chấp nhận mẫu đầu cách 9 frame ở 30 FPS (mốc 1533, 13767), chưa chứng minh có tiếp xúc. Cần kiểm tra bằng chứng gần tay, fit ngắn và tách hai cú nhanh khi có quỹ đạo nối. Chưa có nhãn kết luận hai mốc này đúng hay sai.
+
+## BUG-0100
+
+Số cú đánh theo `trajectory_pose_v1` chỉ là candidates, chưa có event-level human verdict hoặc bằng chứng rằng đã rà toàn bộ timeline. Vì vậy các báo cáo dễ bị hiểu nhầm là số chính xác, đồng thời người vận hành không có backend workflow chung để xác nhận/bác bỏ và bổ sung cú đánh bị bỏ sót.
+
+- Phát hiện: 2026-12-18; task [X.76](../tasks/X.76.md); mức ảnh hưởng cao; trạng thái `VERIFIED` (2026-12-21).
+- Sửa backend: lưu event review theo fingerprint của candidate set và lưu xác nhận hoàn tất timeline; summary chỉ công bố `verified` sau khi candidate, activity gaps và timeline được rà đầy đủ. Đã bổ sung `removals` trong `ShotReviewIn` (`PUT /api/rally-analysis/{video_id}/shot-review`) và nút `Xóa`/`Hoàn tác` trong `ShotReview.jsx` để xóa cú bổ sung thủ công.
+- Xác minh: `pytest app/rallyanalysis/tests/test_shot_review.py` (`2 passed` với `--basetemp=d:\pick1\.pytest_tmp -p no:cacheprovider`) xác minh confirm/reject/add/remove, chặn xóa candidate (`422`), chặn `timeline_complete` khi thiếu candidate/gap (`409`), stale snapshot (`409`) và cập nhật summary `verified`; frontend `npm.cmd run build` PASS (`77 modules`). Chưa kiểm tra trực tiếp trên trình duyệt chạy live.
+
+### BUG-0104 · Bảng pha thắng bỏ qua xác nhận đã lưu
+- 2026-12-21 · [X.75](../tasks/X.75.md) · VERIFIED. Summary 23 pha có 5 kết quả nhưng đếm 4, UI dùng số pha thắng ở vị trí điểm. Tổng hợp lại sau khi ghép xác nhận và kiểm tra chuỗi tính điểm khi thiếu kết quả.
+- Đã đối chiếu summary sau sửa, 5/23 pha (A 3, B 2), tạm tính sau pha 1 là 1–0. Bốn test tính điểm và build frontend đạt.
+
+### BUG-0105 · Nhận nhầm cú trả bóng ở cuối sân
+- 2026-12-21 · [X.78](../tasks/X.78.md) · CLOSED · mức cao. Chạy bộ dò giao trên clip 23 pha, thấy thêm lượt ở khung 6342 trong pha 11 dù bóng đã đi từ giữa sân về phía người đánh. Cần loại đường bóng đến trước tiếp xúc, kiểm thử lại cùng các lượt giao thật và trường hợp chỉ đứng chuẩn bị.
+- 2026-12-21 · VERIFIED rồi CLOSED. Đã loại đường bóng đi về phía người giao trước cú chạm trong serve_detector.py. Khung 6342 không còn phát sinh lượt. Kiểm thử cả hai nửa sân, tư thế chờ và bóng trả đều đạt.

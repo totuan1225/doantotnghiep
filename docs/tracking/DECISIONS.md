@@ -1,5 +1,9 @@
 # Quyết định kỹ thuật
 
+## DEC-0034 — Giữ cú đánh mất dấu ngắn để rà
+
+2026-12-18 · [X.76](../tasks/X.76.md). Năm ứng viên bị loại khi chặn ngoại suy quá 0,2 giây lại có chuyển động đánh trên ảnh. V2 trả lý do cần rà, chỉ cho phép tách volley nhanh khi hai cú đổi hướng có mẫu bóng chung giữa hai người ở hai nửa sân. Phiên bản detector cũng định danh snapshot review. Nhãn cũ được giữ riêng, không tự xác nhận trên kết quả mới.
+
 <a id="dec-0033"></a>
 
 ## DEC-0033 — Tách xử lý xong khỏi thống kê đủ bằng chứng

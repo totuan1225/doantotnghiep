@@ -104,6 +104,26 @@ CREATE TABLE IF NOT EXISTS coverage_region_reviews (
   updated_at REAL NOT NULL,
   PRIMARY KEY (video_id, start_frame, end_frame)
 );
+CREATE TABLE IF NOT EXISTS shot_event_reviews (
+  video_id TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  frame INTEGER,
+  rally_id TEXT,
+  verdict TEXT NOT NULL CHECK (verdict IN ('confirmed','rejected','added')),
+  note TEXT NOT NULL DEFAULT '',
+  reviewed_by TEXT NOT NULL,
+  updated_at REAL NOT NULL,
+  PRIMARY KEY (video_id, snapshot, event_id)
+);
+CREATE TABLE IF NOT EXISTS shot_review_completions (
+  video_id TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  timeline_complete INTEGER NOT NULL CHECK (timeline_complete IN (0,1)),
+  reviewed_by TEXT NOT NULL,
+  updated_at REAL NOT NULL,
+  PRIMARY KEY (video_id, snapshot)
+);
 CREATE TABLE IF NOT EXISTS pickleball_score_settings (
   video_id TEXT PRIMARY KEY,
   mode TEXT NOT NULL CHECK (mode IN ('side_out','rally')),
@@ -519,6 +539,7 @@ VIDEO_SCOPED_TABLES = (
     "player_identity_confirmations",
     "player_identity_profiles",
     "gemini_score_analyses", "gemini_score_reviews", "coverage_region_reviews",
+    "shot_event_reviews", "shot_review_completions",
     "pickleball_score_settings",
 )
 

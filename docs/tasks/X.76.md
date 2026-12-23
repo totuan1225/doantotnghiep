@@ -1,5 +1,27 @@
 # X.76 — Rà cú đánh trên toàn timeline cho mọi video
 
+### 2026-12-21 · IN_PROGRESS · Áp dụng xác nhận theo pha
+
+Đã lưu hai meta theo khoảng và nhãn non_play cho vùng phát sinh sau loại đoạn chuẩn bị. Bản gốc meta lưu tại data/debug/dec21-review/before-dec21-reviews.json. Khôi phục bằng cách đặt lại hai meta từ bản sao và gỡ riêng nhãn mới 4098–4173, không thay các nhãn khác. V3 tìm thêm cú ở frame 582. Pha đầu dùng tổng người xem 9 thay 5 tự động. 113 trong pha cộng 1 ngoài pha. Bảng 23-pha.csv có ánh xạ số cũ sang mới.
+
+Đã chạy npm run build và git diff --check ở hai repo. Sau khi nạp backend, đọc match-summary và refined qua Vite 5174. Node kiểm tra normalizeMatchSummary, normalizePass2ProcessingState, buildRallySegments và loại nhận xét ở 138 s. Đủ 23 khoảng trùng frame, pha 7 mới bắt đầu 4315, tổng 114, TB 5,0. pytest -q cho test_reviewed_spans, test_shot_review, test_metric_evidence và test_match_summary đạt 45/46 trước khi bổ sung guard đối chiếu số đã xác nhận. BUG-0103 tái hiện với mã cũ. Chưa kiểm tra trình duyệt hay đo trên tập nhiều video.
+
+Đọc lại reviewed_spans, readiness, match_summary và processingAdapter của repo frontend riêng. Người xem xác nhận pha đầu 9 cú, đoạn thứ 7 chuẩn bị. Lưu trong meta nhãn Pass 1 theo đúng khoảng frame, sao lưu hai meta trước khi ghi, phục hồi bằng bản sao nếu cần. Dùng analysis_review để loại chuẩn bị, dùng shot_count_reviews thay số tự động theo khoảng, giữ sự kiện gốc và tách cú ngoài pha. Tìm thêm cú bị che sau va chạm bằng bóng đến gần cổ tay và tín hiệu trả bóng phía đối diện. Không áp đặt số của clip cho video khác. Kiểm tra /refined, summary, chế độ phát, số pha, TB, giao diện và trường hợp thiếu nhãn. Tổng còn là ước tính.
+
+### 2026-12-18 · Điều chỉnh Studio theo phản hồi
+
+Đã đọc lại luồng hiển thị. Gỡ bảng phân loại từng cú khỏi VideoAnalysisWorkspace, giữ tổng và trung bình với nhãn đúng mức xác minh. Khi thiếu cú ở một pha, cho xem lại pha đó trực tiếp. Kiểm tra đường hiển thị khi thiếu dữ liệu và khi đã xác minh. Giữ dữ liệu review hiện có.
+
+### 2026-12-18 · Kết quả v2
+
+Tính lại bằng get_match_summary trên overlay cũ ở 30 FPS. Hai phiên bản đều trả 108 ứng viên ở 23/24 pha và 1 cú ngoài pha. Không có cú nào được chọn từ fit ngắn trong clip này. V2 đánh dấu 7 mốc cần rà (904, 1533, 1760, 3628, 6444, 9214, 13767). Đã xem ảnh 5 mốc từng bị loại và pha 7. Studio thêm bộ lọc và đường tua cho pha trống. Chưa có số đo độ chính xác trên tập gán nhãn. git diff --check không báo lỗi khoảng trắng. Đã khởi động lại backend, GET /api/health qua cổng 5174 trả ok sau khi khởi động xong. Chưa chạy bộ test hoặc build giao diện.
+
+### 2026-12-18 · Kế hoạch thuật toán v2 · IN_PROGRESS
+
+Điều chỉnh sau đối chiếu ảnh gốc. Chặn cứng bóng đi trễ hơn 0,2 s làm mất 5 ứng viên có động tác đánh gần mốc (904, 1533, 1760, 9214, 13767). Giữ chúng với cờ ưu tiên rà. Với cuối pha, đọc thêm tối đa 0,2 s chỉ để chứng minh đổi hướng gần tiếp xúc, chặn ở đầu khoảng tiếp theo, không đếm tiếp xúc sau mốc kết thúc. Pha 7 thiếu pose người phía xa bên trái, không suy cú từ bóng nảy.
+
+Đọc lại X.76, stroke_evidence, metric_evidence, shot_review và đường gọi summary. Dữ liệu trước sửa có 108 ứng viên, 1 cú xác nhận ngoài pha, chưa có nhãn shot_event_reviews. BUG-0101. Trong stroke_evidence, ưu tiên bằng chứng sát tiếp xúc, dùng đoạn bay ngắn hai phía khi fit dài mất ổn định, kiểm tra cổ tay tương đối với vai và phân biệt volley nhanh hai bên. Dùng chung VERSION cho cache, summary và snapshot. Không sửa overlay, nhãn hoặc mốc video. Soát frame theo FPS, quan sát thiếu, cửa sổ cuối pha, chống đếm đôi và nguồn thống kê. Nghiệm thu độ chính xác cần đối chiếu nhãn từng cú trên nhiều video. Rollback bằng mã cũ, giữ nguyên các bảng theo phiên bản.
+
 Trạng thái: `IN_PROGRESS`, 2026-12-16.
 
 ## Yêu cầu
@@ -54,3 +76,54 @@ Với mọi video, thống kê cú đánh không được chỉ quét các rally
 ## Kết thúc
 
 - `IN_PROGRESS` · pipeline và thao tác chạy bù Pass2 đã triển khai. BUG-0099 còn mở cho bước phân loại gap/cú chạm; shot total vẫn là estimate trong các rally spans đã chọn.
+
+## Phạm vi bổ sung — kiểm chứng cú đánh, 2026-12-18
+
+Yêu cầu người dùng: rà lại để chốt số cú đánh của `videopick8.mp4`, đồng thời giảm nguy cơ lặp lại sai số ở các video phân tích sau.
+
+### Kế hoạch bổ sung
+
+1. Tái lập danh sách sự kiện `trajectory_pose_v1` đang tạo 108 ứng viên trong 24 rally, kèm frame, thời gian và đặc trưng detector; không nhầm với 646 dòng lịch sử `contact_events`.
+2. Đối chiếu từng ứng viên bằng chuỗi frame quanh thời điểm đó; đánh nhãn `confirmed`, `false_positive` hoặc `uncertain`. Rà cả khoảng giữa sự kiện trong toàn bộ rally để tìm cú bị bỏ sót. Chỉ dùng số `confirmed` làm ground truth sau khi đủ bằng chứng; giữ riêng cú lỗi frame 3144 đã được người dùng xác nhận.
+3. So sánh lỗi có nhãn với đặc trưng detector. Chỉ sửa logic dùng chung nếu có quy tắc phân biệt được bằng chứng và không làm mất các cú đã xác nhận; không thêm timestamp ngoại lệ cho riêng clip.
+4. Giữ số tự động là `estimate` nếu còn ứng viên chưa phân xử hoặc khoảng video chưa rà. Ghi rõ độ bao phủ và số chờ rà; không công bố là tổng chính xác khi chưa có ground truth.
+5. Cập nhật hồ sơ X.76 với số nhãn, kết quả theo pha, thay đổi tổng và các giới hạn còn lại. Bảo toàn trạng thái làm việc có sẵn trong repo.
+
+### Tiêu chí nghiệm thu bổ sung
+
+- Có bảng đối chiếu cho đủ 108 ứng viên cùng kết luận/bằng chứng; phần rally được rà liên tục để phát hiện sự kiện bị bỏ sót.
+- Mọi chỉnh sửa detector là quy tắc tổng quát, không phụ thuộc tên file hoặc frame của clip này.
+- Nếu chưa phân xử hết ứng viên/coverage, giao diện và API vẫn gọi số là ước tính, không đánh dấu đã xác nhận.
+- Không ghi số chính xác vào dữ liệu sản xuất nếu chưa đủ bằng chứng hình ảnh.
+
+### Tiến độ audit mới — 2026-12-18
+
+- Tái lập public summary từ DB/overlay: 24 rally, 108 `trajectory_pose_v1` events, cộng riêng 1 shot đã được người dùng xác nhận ở frame 3144 ngoài rally. API hiện trả tổng 109 với `metric_quality.shots.status=estimated`; đây không phải 109 shot đã xác minh.
+- Rà mở rộng 27 mốc từng bị nghi ngờ/chưa rõ bằng 15 frame liên tiếp (30 FPS) quanh mỗi candidate. Một số mốc trước đây bị xếp “có thể sai” cho thấy động tác đánh ở các frame sát cạnh; một số mốc khác là tư thế chờ/di chuyển. Kết quả từ ảnh chuỗi chỉ dùng để sàng lọc, chưa được ghi thành nhãn ground truth hay cộng/trừ khỏi DB.
+- Không tìm thấy ngưỡng `evidence_score` an toàn: candidate có chuyển động giống cú đánh và candidate không thấy tiếp xúc có điểm chồng lấn. Tăng ngưỡng đơn thuần sẽ loại cả cú có chuyển động đánh rõ. Vì vậy chưa đổi detector hay đặt ngoại lệ theo frame.
+- Để chốt tổng và cải thiện các video sau, cần luồng rà event-level cho mọi video: xác nhận candidate, loại false positive, thêm cú detector bỏ sót và chỉ đánh dấu tổng verified khi người rà hoàn tất toàn bộ pha/coverage. Phần kiểm tra 81 candidate còn lại và scan liên tục tìm cú bị bỏ sót vẫn chưa đủ bằng chứng để hoàn tất ground truth cho clip này.
+
+### Phạm vi backend mới — 2026-12-18
+
+Người dùng yêu cầu làm backend trước, chưa sửa giao diện.
+
+- Đã thêm `shot_event_reviews` và `shot_review_completions`; các bảng này được xóa cùng video qua `VIDEO_SCOPED_TABLES`.
+- `GET /api/rally-analysis/{video_id}/shot-review` trả các candidate của rally/gap, nhãn đã lưu, snapshot fingerprint và trạng thái hoàn tất.
+- `PUT /api/rally-analysis/{video_id}/shot-review` lưu `confirmed`/`rejected`, cho phép thêm event theo frame, và chỉ nhận `timeline_complete=true` khi mọi candidate đã phân xử và mọi activity gap đã có review.
+- Fingerprint được tạo từ phiên bản detector, danh sách event, rally spans và coverage gaps; thay đổi các nguồn này làm review cũ không còn được áp dụng.
+- Match summary kèm `shot_review`; `total_shots` và `metric_quality.shots.status=verified` chỉ được đưa ra khi hoàn tất rà soát candidate + gap + toàn timeline. Trước điều kiện đó vẫn là estimate.
+- Chưa có giao diện cho API này. Chưa gán nhãn hay thay đổi con số của `videopick8.mp4`; các event cũ còn phải được người dùng rà soát.
+- Chưa chạy test trong phiên này; task giữ `IN_PROGRESS` cho đến khi xác minh API và luồng lỗi.
+
+### 2026-12-18 · Kế hoạch giao diện, IN_PROGRESS
+
+Đã đọc lại X.76 và đối chiếu API với repo độc lập ../doadoantotngh2. Nối src/api.js, processingAdapter, VideoAnalysisWorkspace và MatchResultsCard. Mở chi tiết theo yêu cầu, phân loại vùng trước khi duyệt cú, tua video gốc, lưu theo lô và tải lại tổng. Phân biệt tổng chưa biết, ước tính và đã xác minh. Rà đường lưu, trường hợp snapshot cũ, nhãn vùng đã cộng, chuyển clip và giá trị 0. Giữ nguyên /testing và dữ liệu cũ.
+
+Đã thêm ShotReview trong Studio, lọc theo tiến độ, tua theo FPS, lưu nhãn và bổ sung theo frame. Với vùng có tổng thủ công cũ, giữ tổng vùng và loại ứng viên của vùng khỏi phần cộng thêm. API chưa hỗ trợ xóa cú bổ sung đã lưu. Đã rà mã và diff, chưa chạy build hay xác minh trình duyệt/API, BUG-0100 còn mở.
+
+### 2026-12-21 · Hoàn thiện xóa cú bổ sung & test BUG-0100
+
+- Bổ sung `removals` trong `ShotReviewIn` (`PUT /api/rally-analysis/{video_id}/shot-review`) chỉ cho phép xóa các sự kiện `verdict='added'` (trả `422` nếu xóa candidate tự động).
+- Cập nhật `ShotReview.jsx` thêm nút `Xóa` / `Hoàn tác` cho cú đã bổ sung thủ công và gửi `removals` cùng `saveShotReview`.
+- Thêm `backend/app/rallyanalysis/tests/test_shot_review.py`: `2 passed` (với `--basetemp=d:\pick1\.pytest_tmp -p no:cacheprovider`) kiểm tra confirm/reject/add/remove, chặn hoàn tất khi còn candidate/gap chưa rà (`409`), chặn stale snapshot (`409`), và `attach_to_summary` chuyển `verified`.
+- Frontend `doadoantotngh2`: `npm.cmd run build` PASS (`77 modules`, `2.21s`). `BUG-0100` chuyển `VERIFIED`; `X.76` giữ `IN_PROGRESS` do `BUG-0101` (thuật toán đếm tự động & gán nhãn toàn clip) vẫn mở.
