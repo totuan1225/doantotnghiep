@@ -37,7 +37,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import db, llm_client, pipeline, player_identities, storage_s3
 from ..config import (GEMINI_API_KEY, GEMINI_VIDEO_DAILY_CALLS_PER_PROJECT,
@@ -47,7 +47,7 @@ from ..config import (GEMINI_API_KEY, GEMINI_VIDEO_DAILY_CALLS_PER_PROJECT,
 from ..cv import overlays
 from ..jobs import JobCancelled, gemini_runner, runner
 from ..learning import params as learned_params
-from ..rallyanalysis import coaching, contact_detect, gemini_video, match_summary, report_stats, trajectory
+from ..rallyanalysis import coaching, contact_detect, gemini_video, match_summary, report_stats, trajectory, shot_review
 from ..rallyanalysis.contracts import CoachingReport
 from ..rallyanalysis.readiness import covers_rally, readiness_report
 
@@ -69,6 +69,26 @@ class CoverageRegionReviewIn(BaseModel):
     classification: str
     confirmed_shots: int = 0
     note: str = ""
+
+
+class ShotEventReviewIn(BaseModel):
+    event_id: str
+    verdict: str
+    note: str = ""
+
+
+class ShotEventAdditionIn(BaseModel):
+    frame: int
+    rally_id: str | None = None
+    note: str = ""
+
+
+class ShotReviewIn(BaseModel):
+    snapshot: str
+    events: list[ShotEventReviewIn] = Field(default_factory=list)
+    additions: list[ShotEventAdditionIn] = Field(default_factory=list)
+    removals: list[str] = Field(default_factory=list)
+    timeline_complete: bool | None = None
 
 
 class PickleballScoreSettingsIn(BaseModel):
@@ -371,7 +391,91 @@ def get_match_summary(video_id: str, source: str | None = None):
     """Aggregate match-level scoreboard and tactical metrics (team rally wins,
     rallies, shots, avg/longest rally, duration, primary player distance,
     Forward Pressure, Finishing Ability) over analyzable active rallies."""
-    return match_summary.get_match_summary(video_id, rally_source=source)
+    return shot_review.attach_to_summary(
+        video_id, match_summary.get_match_summary(video_id, rally_source=source))
+
+
+@router.get("/rally-analysis/{video_id}/shot-review")
+def get_shot_review(video_id: str, source: str | None = None):
+    summary = match_summary.get_match_summary(video_id, rally_source=source)
+    return shot_review.review_state(video_id, summary)
+
+
+@router.put("/rally-analysis/{video_id}/shot-review")
+def put_shot_review(video_id: str, request: Request, body: ShotReviewIn,
+                    source: str | None = None):
+    if any(item.verdict not in ("confirmed", "rejected") for item in body.events):
+        raise HTTPException(422, "event verdict must be 'confirmed' or 'rejected'")
+    summary = match_summary.get_match_summary(video_id, rally_source=source)
+    current = shot_review.review_state(video_id, summary)
+    if body.snapshot != current["snapshot"]:
+        raise HTTPException(409, "Shot candidates changed; reload the review before saving.")
+    candidates = {event["event_id"]: event for event in current["events"]
+                  if event.get("scope") != "manual_added"}
+    manual_added_ids = {event["event_id"] for event in current["events"]
+                        if event.get("scope") == "manual_added"}
+    if any(item.event_id not in candidates for item in body.events):
+        raise HTTPException(422, "Review contains an unknown shot candidate.")
+    if any(event_id not in manual_added_ids for event_id in body.removals):
+        raise HTTPException(422, "Removal contains an unknown manual shot.")
+    rally_ranges = {str(row["rally_id"]): (int(row["start_frame"]), int(row["end_frame"]))
+                    for row in summary.get("rally_metrics", [])}
+    vrow = db.connect()
+    try:
+        video = vrow.execute("SELECT frame_count FROM videos WHERE id=?", (video_id,)).fetchone()
+    finally:
+        vrow.close()
+    frame_count = int(video["frame_count"] or 0) if video else 0
+    for item in body.additions:
+        if item.frame < 0 or (frame_count and item.frame >= frame_count):
+            raise HTTPException(422, "added shot frame is outside the video")
+        if item.rally_id is not None:
+            span = rally_ranges.get(item.rally_id)
+            if span is None or not span[0] <= item.frame <= span[1]:
+                raise HTTPException(422, "added shot must fall inside its rally")
+    with db.connect() as con:
+        for event_id in body.removals:
+            con.execute(
+                "DELETE FROM shot_event_reviews WHERE video_id=? AND snapshot=? AND event_id=? AND verdict='added'",
+                (video_id, body.snapshot, event_id),
+            )
+        for item in body.events:
+            event = candidates[item.event_id]
+            con.execute(
+                "INSERT INTO shot_event_reviews(video_id,snapshot,event_id,frame,rally_id,verdict,note,reviewed_by,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,snapshot,event_id) DO UPDATE SET"
+                " verdict=excluded.verdict,note=excluded.note,reviewed_by=excluded.reviewed_by,updated_at=excluded.updated_at",
+                (video_id, body.snapshot, item.event_id, event.get("frame"), event.get("rally_id"),
+                 item.verdict, item.note.strip(), request.state.user["id"], db.now()),
+            )
+        for item in body.additions:
+            event_id = shot_review.manual_event_id(item.frame, item.rally_id)
+            con.execute(
+                "INSERT INTO shot_event_reviews(video_id,snapshot,event_id,frame,rally_id,verdict,note,reviewed_by,updated_at)"
+                " VALUES(?,?,?,?,?,'added',?,?,?) ON CONFLICT(video_id,snapshot,event_id) DO UPDATE SET"
+                " note=excluded.note,reviewed_by=excluded.reviewed_by,updated_at=excluded.updated_at",
+                (video_id, body.snapshot, event_id, item.frame, item.rally_id,
+                 item.note.strip(), request.state.user["id"], db.now()),
+            )
+        if body.timeline_complete is not None:
+            # Completion is accepted only after every detector candidate and
+            # every known unassigned activity region has a human disposition.
+            saved_ids = {row["event_id"] for row in con.execute(
+                "SELECT event_id FROM shot_event_reviews WHERE video_id=? AND snapshot=?",
+                (video_id, body.snapshot)).fetchall()}
+            required_ids = {event["event_id"] for event in candidates.values()
+                            if not event.get("legacy_confirmed")}
+            gaps_done = all(region.get("manual_review") is not None for region in
+                            (summary.get("rally_coverage") or {}).get("candidates", []))
+            if body.timeline_complete and (not required_ids.issubset(saved_ids) or not gaps_done):
+                raise HTTPException(409, "Review all shot candidates and activity regions before completing the timeline.")
+            con.execute(
+                "INSERT INTO shot_review_completions(video_id,snapshot,timeline_complete,reviewed_by,updated_at)"
+                " VALUES(?,?,?,?,?) ON CONFLICT(video_id,snapshot) DO UPDATE SET"
+                " timeline_complete=excluded.timeline_complete,reviewed_by=excluded.reviewed_by,updated_at=excluded.updated_at",
+                (video_id, body.snapshot, int(body.timeline_complete), request.state.user["id"], db.now()),
+            )
+    return shot_review.review_state(video_id, summary)
 
 
 @router.put("/rally-analysis/{video_id}/coverage-reviews")

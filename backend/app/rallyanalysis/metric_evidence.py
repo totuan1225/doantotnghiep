@@ -242,7 +242,7 @@ def compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, termina
         applicable=[e['frame'] for e in terminals if rally['start_frame']<e.get('frame',-1)<=measurement_ends[rally['id']]]
         if applicable:
             measurement_ends[rally['id']]=min(applicable)
-    from .stroke_evidence import detect_strokes
+    from .stroke_evidence import VERSION, detect_strokes
     source=stroke_source if stroke_source is not None else sorted(
         {e['f']:e for sub in overlays_by_rally.values() for e in sub}.values(),key=lambda e:e['f'])
     review_intervals=list(review_intervals or [])
@@ -330,13 +330,24 @@ def compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, termina
     coverage = {f'P{p}':round(len(frames)/max(1,expected_frames),3) for p,frames in tracked.items()}
     primary = max(valid_distances, key=valid_distances.get) if valid_distances else None
     total = len(rallies); determined = len(outcomes)
-    counts=[len(strokes.get(r['id'],[])) for r in rallies]
+    # A reviewed count replaces the estimate. It does not provide contact
+    # timestamps, so keep the raw events and detected_shots for auditing.
+    counts = []
+    for rally, row in zip(rallies, rows):
+        count = rally.get('confirmed_shots')
+        if count is not None:
+            row.update(confirmed_shots=count, shot_status='human_counted')
+        row['shot_count'] = row['detected_shots'] if count is None else count
+        counts.append(row['shot_count'])
+    reviewed = sum('confirmed_shots' in row for row in rows)
     recognized=sum(counts)
+    known_shots = recognized > 0 or reviewed == total > 0
     overall='estimated' if recognized and valid_distances else 'partial' if recognized or valid_distances else 'needs_review'
     quality = dict(version=1, status=overall,
-                   shots=dict(status='estimated' if recognized else 'unknown',
+                   shots=dict(status='estimated' if known_shots else 'unknown',
+                              human_counted_rallies=reviewed,
                               reason='selected_rally_spans_only' if recognized else 'racket_contacts_not_fully_verified',
-                              source='trajectory_pose_v1', scope='selected_rally_spans',
+                              source=VERSION, scope='selected_rally_spans',
                               rallies_with_events=sum(c>0 for c in counts),total_rallies=total,
                               unassigned_activity_regions=len(review_intervals),
                               unassigned_regions_with_pass2=len(processed_review_intervals),
@@ -365,10 +376,10 @@ def compute_evidence_summary(video, rallies, overlays_by_rally, cutoffs, termina
                 team_b=dict(label='Đội B',side='near',players=[f'P{p}' for p in sorted(anchor_b)], score=wins['team_b'] if determined else None),
                 score_kind='supported_rally_wins', switched_sides=switched,
                 total_rallies=total, determined_rallies=determined, unknown_rallies=total-determined,
-                total_shots=recognized if recognized else None,
-                shot_count_kind='detected_contacts',
-                avg_shots_per_rally=round(recognized/total,1) if recognized and total else None,
-                longest_rally_shots=max(counts) if recognized else None,
+                total_shots=recognized if known_shots else None,
+                shot_count_kind='reviewed_and_detected' if reviewed else 'detected_contacts',
+                avg_shots_per_rally=round(recognized/total,1) if known_shots else None,
+                longest_rally_shots=max(counts) if known_shots else None,
                 duration_seconds=round(float(video.get('frame_count') or 0)/fps,1),
                 active_duration_seconds=round(sum(r['end_frame']-r['start_frame'] for r in rallies)/fps,1),
                 longest_segment_seconds=round(max((r['end_frame']-r['start_frame'] for r in rallies),default=0)/fps,1),

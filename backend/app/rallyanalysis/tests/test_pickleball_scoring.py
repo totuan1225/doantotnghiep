@@ -48,3 +48,32 @@ def test_singles_side_out():
     assert state.serving_team == 'team_b'
     assert state.server_number == 1
     assert state.status == 'verified'
+
+
+def test_clip_score_separates_reviewed_wins_from_consecutive_points():
+    from app.rallyanalysis.pickleball_scoring import apply_clip_score
+    summary = dict(rally_metrics=[dict(rally_id=str(i), end_frame=i*10) for i in (1, 2, 3)],
+                   outcome_evidence=[dict(rally_id='3', winner='team_b')],
+                   team_a={}, team_b={}, metric_quality={'outcomes': {}},
+                   rally_coverage=dict(status='reviewed', candidates=[]))
+    settings = dict(mode='side_out', starting_server='team_a', server_number=2,
+                    start_score_a=0, start_score_b=0)
+    reviews = [dict(rally_id=i, winner_team='team_a') for i in ('1', 'stale')]
+    apply_clip_score(summary, settings, reviews)
+    assert summary['determined_rallies'] == 2
+    assert summary['team_a']['score'] == summary['team_b']['score'] == 1
+    score = summary['pickleball_score']
+    assert (score['team_a'], score['team_b'], score['through_rally']) == (1, 0, 1)
+    assert score['stop_reason'] == 'winner'
+    reviews.append(dict(rally_id='2', winner_team='team_b'))
+    gap = dict(start_frame=15, status='confirmed_play')
+    summary['rally_coverage']['candidates'].append(gap)
+    apply_clip_score(summary, settings, reviews)
+    assert summary['pickleball_score']['stop_reason'] == 'coverage'
+    assert summary['pickleball_score']['through_rally'] == 1
+    gap['status'] = 'excluded_non_play'
+    apply_clip_score(summary, settings, reviews)
+    assert summary['pickleball_score']['status'] == 'verified'
+    assert summary['pickleball_score']['team_b'] == 1
+    apply_clip_score(summary, None, reviews)
+    assert summary['pickleball_score']['team_a'] is None

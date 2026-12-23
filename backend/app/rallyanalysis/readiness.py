@@ -122,7 +122,23 @@ def _refined_rallies(
     from .reviewed_spans import apply_reviews
     out = apply_reviews(out, p1_rows, context_reader=ov_reader)
     # Keep the public readiness contract unchanged; display cutoffs belong to API.
-    out = [{key: r[key] for key in ('id', 'source', 'start_frame', 'end_frame')} for r in out]
+    counts = {}
+    for label in p1_rows:
+        meta = db.loads(label.get('meta'), {})
+        reviews = meta.get('shot_count_reviews') if isinstance(meta, dict) else None
+        if not isinstance(reviews, list):
+            continue
+        for review in reviews:
+            if (isinstance(review, dict) and review.get('source') == 'human'
+                    and all(type(review.get(k)) is int for k in ('start_frame', 'end_frame', 'shots'))
+                    and review['shots'] >= 0):
+                counts[label['id'], review['start_frame'], review['end_frame']] = review['shots']
+    for r in out:
+        count = counts.get((r['window_id'], r['start_frame'], r['end_frame']))
+        if count is not None:
+            r['confirmed_shots'] = count
+    out = [{key: r[key] for key in ('id', 'source', 'start_frame', 'end_frame', 'confirmed_shots')
+            if key in r} for r in out]
 
     for r in p1_rows:
         meta = db.loads(r.get("meta"), {})

@@ -105,3 +105,17 @@ Nguồn yêu cầu: người dùng muốn hệ thống phân tích video, nhận
 ## Kết thúc
 
 - BLOCKED · 2026-12-15. Code tích hợp Gemini và lưu scoring settings/outcome reviews đã được thêm; thiếu API key/live pilot và còn phần CV boundary/terminal + export/regression của phạm vi X.75.
+
+### 2026-12-21 · Tỷ số từ đầu clip
+- BUG-0104. Đối chiếu kết quả đã duyệt theo ID pha hiện hành trong backend/app/rallyanalysis/match_summary.py. Tính theo luật đã lưu đến trước pha chưa rõ hoặc vùng có thể bỏ sót, giữ riêng thống kê pha thắng.
+- Giao diện tách tại ../doadoantotngh2/src/studio/VideoAnalysisWorkspace.jsx. Hiện mốc tạm tính, lý do dừng và điểm từng đội. Kiểm tra bằng test tính điểm, build và summary clip 23 pha. Không gọi dịch vụ ngoài.
+
+### Kết quả triển khai và tự rà 21/12
+- Đã sửa BUG-0104. Backend dùng xác nhận theo ID pha hiện hành, tách tổng số pha có kết quả khỏi mốc tính điểm liên tục. Dừng ở vùng chơi chưa có kết quả, bỏ qua vùng nghỉ đã duyệt. Thư viện chỉ hiển thị điểm khi đủ chuỗi. Không đổi cài đặt của các clip khác.
+- Kiểm tra bằng pytest app/rallyanalysis/tests/test_pickleball_scoring.py (4 passed), npm.cmd run build (77 modules), git diff --check cho mã đã sửa. Backend 8420 trả 200, Vite 5174 phục vụ mã mới. Chưa kiểm tra trực quan trong trình duyệt.
+- Summary 23 pha có 5 pha xác định, A 3 và B 2. Từ 0–0, A giao lượt hai, sau pha 1 tạm tính A dẫn 1–0 theo xác nhận đã lưu. Cần rà chuyển lượt trước pha 2 vì đội gần sân giao tiếp. Còn 18 kết quả và đoạn ngoài pha cần đối chiếu để chốt toàn clip. X.75 tiếp tục mở.
+
+### 2026-12-21 · Kế hoạch tính tỷ số tự động
+
+- [X.78 · Kế hoạch tích hợp sáu module](X.78.md) mô tả dữ liệu đầu vào, thứ tự triển khai, xử lý mâu thuẫn và tiêu chí đo trên nhiều clip. Ưu tiên nhận diện giao bóng và đối chiếu lượt kế tiếp trên dữ liệu Pass 1/2.
+- Phạm vi lượt này chỉ gồm tài liệu. Kiểm tra liên kết, đường dẫn mã hiện có và định dạng. X.75 vẫn đang triển khai.

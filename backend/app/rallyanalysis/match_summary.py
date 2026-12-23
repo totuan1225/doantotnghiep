@@ -632,9 +632,6 @@ def get_match_summary(
         summary['metric_quality']['shots']['reviewed_activity_regions'] = reviewed_count
     summary['rally_coverage'] = coverage
     summary['metric_quality']['outcomes']['rally_coverage'] = coverage['status']
-    # A complete-looking winner list is not a final match score until the
-    # full-video Pass 1 timeline has been checked for omitted rallies.
-    score = summary.get('pickleball_score')
     with db.connect() as con:
         settings_row = con.execute(
             "SELECT mode,starting_server,server_number,start_score_a,start_score_b"
@@ -643,58 +640,9 @@ def get_match_summary(
         reviews = con.execute(
             "SELECT rally_id,winner_team FROM gemini_score_reviews WHERE video_id=?", (video_id,),
         ).fetchall()
-    review_map = {r['rally_id']: r['winner_team'] for r in reviews}
-    existing_evidence = {str(o['rally_id']): o for o in summary.get('outcome_evidence', [])}
-    for rally_id, winner in review_map.items():
-        existing_evidence[str(rally_id)] = {
-            'rally_id': str(rally_id), 'winner': winner,
-            'source': 'human_reviewed_gemini_candidate',
-        }
-    summary['outcome_evidence'] = sorted(
-        existing_evidence.values(),
-        key=lambda o: next((i for i, r in enumerate(summary.get('rally_metrics', []))
-                            if str(r.get('rally_id')) == str(o.get('rally_id'))), 10**9),
-    )
-
-    # Score is calculated in the backend from explicitly selected rules and
-    # persisted human-reviewed outcomes. The browser may still show an
-    # unpersisted preview while the user edits its score settings.
-    from .pickleball_scoring import compute_pickleball_score
-    settings = dict(settings_row) if settings_row else {
-        'mode': 'side_out', 'starting_server': None, 'server_number': 2,
-        'start_score_a': 0, 'start_score_b': 0,
-    }
-    winner_by_rally = {str(o['rally_id']): o.get('winner') for o in summary['outcome_evidence']}
-    ordered_winners = [winner_by_rally.get(str(r.get('rally_id'))) for r in summary.get('rally_metrics', [])]
-    pb_score = compute_pickleball_score(
-        ordered_winners,
-        initial_serving_team=settings['starting_server'] or 'team_a',
-        match_type=match_type or 'doubles',
-        initial_team_a_score=int(settings['start_score_a']),
-        initial_team_b_score=int(settings['start_score_b']),
-        initial_server_number=int(settings['server_number']),
-        mode=settings['mode'],
-    )
-    starting_server_missing = settings['mode'] == 'side_out' and not settings['starting_server']
-    clip_covered = coverage.get('status') == 'no_unassigned_activity_detected'
-    score_status = pb_score.status
-    if starting_server_missing:
-        score_status = 'unknown'
-    elif pb_score.status == 'verified' and not clip_covered:
-        score_status = 'partial'
-    summary['pickleball_score'] = {
-        'team_a': None if starting_server_missing or pb_score.status == 'unknown' else pb_score.team_a_score,
-        'team_b': None if starting_server_missing or pb_score.status == 'unknown' else pb_score.team_b_score,
-        'serving_team': settings['starting_server'] if starting_server_missing else pb_score.serving_team,
-        'server_number': pb_score.server_number,
-        'status': score_status,
-        'mode': settings['mode'],
-        'determined_rallies': pb_score.determined_rallies,
-        'total_rallies': pb_score.total_rallies,
-        'settings_required': starting_server_missing,
-        'coverage_complete': clip_covered,
-    }
-    summary['pickleball_score_settings'] = settings if settings_row else None
+    from .pickleball_scoring import apply_clip_score
+    apply_clip_score(summary, dict(settings_row) if settings_row else None, reviews,
+                     entries=source, fps=fps, calibration=calibration, terminals=terminals)
     return summary
 
 
